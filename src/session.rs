@@ -130,6 +130,23 @@ impl GameSession {
         }
     }
 
+    pub(crate) fn poe1_skill_ids(&mut self, process: &Process) -> io::Result<Vec<String>> {
+        match &mut self.reader {
+            Reader::Poe1(adapter) => adapter.skill_ids(process),
+            Reader::Poe2(_) => Err(unsupported()),
+        }
+    }
+
+    pub(crate) fn poe1_named_skills(
+        &mut self,
+        process: &Process,
+    ) -> io::Result<poe1::skills::NamedSkills> {
+        match &mut self.reader {
+            Reader::Poe1(adapter) => adapter.named_skills(process),
+            Reader::Poe2(_) => Err(unsupported()),
+        }
+    }
+
     pub fn poe1_nearby(&mut self, process: &Process) -> io::Result<poe1::nearby::NearbySnapshot> {
         match &mut self.reader {
             Reader::Poe1(adapter) => adapter.nearby(process),
@@ -143,6 +160,46 @@ impl GameSession {
     ) -> io::Result<poe1::nearby::NearbyDiagnostic> {
         match &mut self.reader {
             Reader::Poe1(adapter) => adapter.nearby_debug(process),
+            Reader::Poe2(_) => Err(unsupported()),
+        }
+    }
+
+    pub(crate) fn poe1_owned_entities(
+        &self,
+        process: &Process,
+        buffs: poe1::offering::OwnedBuffRead,
+        sources: Option<&[u16]>,
+    ) -> io::Result<poe1::offering::OwnedEntities> {
+        match &self.reader {
+            Reader::Poe1(adapter) => adapter.owned_entities(process, buffs, sources),
+            Reader::Poe2(_) => Err(unsupported()),
+        }
+    }
+
+    pub(crate) fn poe1_deployment_counts(
+        &self,
+        process: &Process,
+    ) -> io::Result<std::collections::BTreeMap<poe1::offering::Deployment, usize>> {
+        match &self.reader {
+            Reader::Poe1(adapter) => adapter.deployment_counts(process),
+            Reader::Poe2(_) => Err(unsupported()),
+        }
+    }
+
+    pub(crate) fn poe1_deployment_skills(
+        &mut self,
+        process: &Process,
+        read_types: bool,
+    ) -> io::Result<Vec<poe1::skills::DeploymentSkill>> {
+        match &mut self.reader {
+            Reader::Poe1(adapter) => adapter.deployment_skills(process, read_types),
+            Reader::Poe2(_) => Err(unsupported()),
+        }
+    }
+
+    pub(crate) fn poe1_minion_bone_offering(&mut self, process: &Process) -> io::Result<bool> {
+        match &mut self.reader {
+            Reader::Poe1(adapter) => adapter.minion_bone_offering(process),
             Reader::Poe2(_) => Err(unsupported()),
         }
     }
@@ -161,9 +218,37 @@ impl GameSession {
         }
     }
 
+    pub(crate) fn poe1_verify_flasks(&mut self, process: &Process) -> io::Result<FlaskSnapshot> {
+        match &mut self.reader {
+            Reader::Poe1(adapter) => adapter.verify_flasks(process),
+            Reader::Poe2(_) => Err(unsupported()),
+        }
+    }
+
     pub fn poe1_effects(&mut self, process: &Process) -> io::Result<&EffectsSnapshot> {
         match &mut self.reader {
             Reader::Poe1(adapter) => adapter.effects(process),
+            Reader::Poe2(_) => Err(unsupported()),
+        }
+    }
+
+    pub(crate) fn observed_buff_names(&self) -> impl Iterator<Item = (&str, bool)> {
+        let effects = match &self.reader {
+            Reader::Poe1(adapter) => adapter.sampled_effects(),
+            Reader::Poe2(_) => None,
+        };
+        effects
+            .into_iter()
+            .flat_map(|sample| &sample.effects)
+            .map(|effect| (effect.name.as_str(), effect.has_stack_counter()))
+    }
+
+    pub(crate) fn poe1_stack_stats(
+        &self,
+        process: &Process,
+    ) -> io::Result<std::collections::BTreeMap<u32, i32>> {
+        match &self.reader {
+            Reader::Poe1(adapter) => adapter.stack_stats(process),
             Reader::Poe2(_) => Err(unsupported()),
         }
     }

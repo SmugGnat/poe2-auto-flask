@@ -1,10 +1,16 @@
 use std::io;
 use std::mem::size_of;
 
+use windows_sys::Win32::Foundation::HWND;
+#[cfg(windows)]
+use windows_sys::Win32::Foundation::POINT;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
-    GetAsyncKeyState, SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_KEYUP,
-    VK_CONTROL, VK_F11, VK_MENU, VK_SHIFT,
+    GetAsyncKeyState, SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE, KEYBDINPUT,
+    KEYEVENTF_KEYUP, MOUSEEVENTF_MIDDLEDOWN, MOUSEEVENTF_MIDDLEUP, MOUSEEVENTF_RIGHTDOWN,
+    MOUSEEVENTF_RIGHTUP, MOUSEINPUT, VK_CONTROL, VK_F11, VK_MBUTTON, VK_MENU, VK_RBUTTON, VK_SHIFT,
 };
+#[cfg(windows)]
+use windows_sys::Win32::UI::WindowsAndMessaging::{GetCursorPos, WindowFromPoint};
 use windows_sys::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowThreadProcessId};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -44,6 +50,18 @@ impl KeyBinding {
             ));
         }
 
+        Self::with_modifier(vk, modifier)
+    }
+
+    pub(crate) fn for_skill(vk: u16, modifier: u8) -> io::Result<Self> {
+        if mouse_flags(vk).is_some() {
+            Self::with_modifier(vk, modifier)
+        } else {
+            Self::from_poe(vk, modifier)
+        }
+    }
+
+    fn with_modifier(vk: u16, modifier: u8) -> io::Result<Self> {
         let modifier = match modifier {
             0 => KeyModifier::None,
             1 => KeyModifier::Shift,
@@ -57,6 +75,19 @@ impl KeyBinding {
             }
         };
         Ok(Self { vk, modifier })
+    }
+
+    /// Mouse input hits the window under the cursor. Verify its owner and
+    /// leave a physically held button alone.
+    #[cfg(windows)]
+    pub(crate) fn pointer_allows(self, pid: u32) -> bool {
+        if mouse_flags(self.vk).is_none() {
+            return true;
+        }
+        let mut point = POINT { x: 0, y: 0 };
+        !key_is_down(self.vk)
+            && unsafe { GetCursorPos(&mut point) != 0 }
+            && window_belongs_to(unsafe { WindowFromPoint(point) }, pid)
     }
 
     pub fn label(self) -> String {
@@ -141,32 +172,43 @@ pub fn named_key_code(key: &str) -> Option<u16> {
     }
 }
 
+pub(crate) fn named_skill_key_code(key: &str) -> Option<u16> {
+    match key {
+        "RIGHT CLICK" => Some(VK_RBUTTON),
+        "MIDDLE CLICK" => Some(VK_MBUTTON),
+        _ => named_key_code(key),
+    }
+}
+
 pub fn is_process_foreground(pid: u32) -> bool {
-    let hwnd = unsafe { GetForegroundWindow() };
+    window_belongs_to(unsafe { GetForegroundWindow() }, pid)
+}
+
+fn window_belongs_to(hwnd: HWND, pid: u32) -> bool {
     if hwnd.is_null() {
         return false;
     }
 
-    let mut foreground_pid = 0u32;
+    let mut window_pid = 0u32;
     unsafe {
-        GetWindowThreadProcessId(hwnd, &mut foreground_pid);
+        GetWindowThreadProcessId(hwnd, &mut window_pid);
     }
-    foreground_pid == pid
+    window_pid == pid
 }
 
 pub fn send_key(binding: KeyBinding) -> io::Result<()> {
     if let Some(modifier_vk) = modifier_vk(binding.modifier) {
         let inputs = [
             keyboard_input(modifier_vk, false),
-            keyboard_input(binding.vk, false),
-            keyboard_input(binding.vk, true),
+            binding_input(binding.vk, false),
+            binding_input(binding.vk, true),
             keyboard_input(modifier_vk, true),
         ];
         send_inputs(&inputs)
     } else {
         let inputs = [
-            keyboard_input(binding.vk, false),
-            keyboard_input(binding.vk, true),
+            binding_input(binding.vk, false),
+            binding_input(binding.vk, true),
         ];
         send_inputs(&inputs)
     }
@@ -195,6 +237,29 @@ fn send_inputs(inputs: &[INPUT]) -> io::Result<()> {
     Ok(())
 }
 
+fn mouse_flags(vk: u16) -> Option<(u32, u32)> {
+    match vk {
+        VK_RBUTTON => Some((MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP)),
+        VK_MBUTTON => Some((MOUSEEVENTF_MIDDLEDOWN, MOUSEEVENTF_MIDDLEUP)),
+        _ => None,
+    }
+}
+
+fn binding_input(vk: u16, release: bool) -> INPUT {
+    let Some((down, up)) = mouse_flags(vk) else {
+        return keyboard_input(vk, release);
+    };
+    INPUT {
+        r#type: INPUT_MOUSE,
+        Anonymous: INPUT_0 {
+            mi: MOUSEINPUT {
+                dwFlags: if release { up } else { down },
+                ..Default::default()
+            },
+        },
+    }
+}
+
 fn keyboard_input(vk: u16, key_up: bool) -> INPUT {
     INPUT {
         r#type: INPUT_KEYBOARD,
@@ -219,6 +284,8 @@ fn key_label(vk: u16) -> String {
     }
 
     match vk {
+        VK_RBUTTON => "Right Click".to_string(),
+        VK_MBUTTON => "Middle Click".to_string(),
         0x08 => "Backspace".to_string(),
         0x09 => "Tab".to_string(),
         0x0D => "Enter".to_string(),
@@ -261,6 +328,45 @@ mod tests {
             KeyModifier::Alt
         );
         assert!(KeyBinding::from_poe(81, 4).is_err());
+    }
+
+    #[test]
+    fn skill_mouse_bindings_use_mouse_events_and_keep_other_bindings_keyboard_only() {
+        use super::*;
+        use crate::poe1::config::skill_binding;
+
+        for (name, vk, down, up) in [
+            (
+                "Right Click",
+                VK_RBUTTON,
+                MOUSEEVENTF_RIGHTDOWN,
+                MOUSEEVENTF_RIGHTUP,
+            ),
+            (
+                "Middle Click",
+                VK_MBUTTON,
+                MOUSEEVENTF_MIDDLEDOWN,
+                MOUSEEVENTF_MIDDLEUP,
+            ),
+        ] {
+            let chord = format!("Ctrl+{name}");
+            let binding = skill_binding(&chord, "test").unwrap();
+            assert_eq!(binding.vk, vk);
+            assert_eq!(binding.modifier, KeyModifier::Control);
+            assert_eq!(binding.label(), chord);
+            assert!(AutomationKey::parse(name).is_err());
+            assert!(KeyBinding::from_poe(vk, 0).is_err());
+            for (released, expected) in [(false, down), (true, up)] {
+                let event = binding_input(binding.vk, released);
+                assert_eq!(event.r#type, INPUT_MOUSE);
+                let mouse = unsafe { event.Anonymous.mi };
+                assert_eq!(mouse.dwFlags, expected);
+                assert_eq!((mouse.dx, mouse.dy, mouse.mouseData), (0, 0, 0));
+            }
+        }
+        assert!(skill_binding("Left Click", "test").is_err());
+        assert!(skill_binding("Mouse 4", "test").is_err());
+        assert_eq!(binding_input(b'Q' as u16, false).r#type, INPUT_KEYBOARD);
     }
 
     #[test]

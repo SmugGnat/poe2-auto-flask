@@ -9,6 +9,7 @@ use crate::game::Game;
 use crate::input::AutomationKey;
 use crate::poe1::config::Poe1Config;
 use crate::profiles::{ProfileStartup, ProfileStore};
+use crate::rules::RuleSettings;
 
 const DEFAULT_CONFIG_TEXT: &str = include_str!("../config.example.toml");
 const CONFIG_PATH_ENV: &str = "POE2_AUTO_FLASK_CONFIG";
@@ -21,6 +22,8 @@ pub struct Config {
     pub health: FlaskConfig,
     pub mana: FlaskConfig,
     pub poe1: Poe1Config,
+    #[serde(skip_serializing_if = "RuleSettings::is_default")]
+    pub custom_rules: RuleSettings,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -77,6 +80,7 @@ impl Default for Config {
                 threshold_percent: 30.0,
             },
             poe1: Poe1Config::default(),
+            custom_rules: RuleSettings::default(),
         }
     }
 }
@@ -112,10 +116,7 @@ impl Config {
             )
         })?;
         config.validate()?;
-        config
-            .poe1
-            .skills
-            .validate_toggle_key(AutomationKey::default())?;
+        config.validate_automation_key(AutomationKey::default())?;
         Ok(config)
     }
 
@@ -123,6 +124,15 @@ impl Config {
         validate_flask("health", &self.health)?;
         validate_flask("mana", &self.mana)?;
         self.poe1.validate()?;
+        self.custom_rules
+            .validate(None, &self.poe1.skills.enabled_bindings()?)?;
+        Ok(())
+    }
+
+    pub fn validate_automation_key(&self, toggle: AutomationKey) -> io::Result<()> {
+        self.poe1.skills.validate_toggle_key(toggle)?;
+        self.custom_rules
+            .validate(Some(toggle), &self.poe1.skills.enabled_bindings()?)?;
         Ok(())
     }
 }

@@ -18,14 +18,7 @@ const MAX_MODS: usize = 128;
 const MAX_NAME_UNITS: usize = 128;
 
 pub fn player_charge_modifier(process: &Process, player: usize) -> io::Result<i32> {
-    let stats = resolve_component(process, player, "Stats")
-        .ok_or_else(|| invalid("PoE1 player Stats component unavailable"))?;
-    let data = read_ptr(process, stats + STATS_DATA_PTR)?;
-    let (start, count) = read_vector(process, data + STATS_VECTOR, STAT_STRIDE, MAX_STATS)?;
-    if count == 0 {
-        return Err(invalid("PoE1 player Stats vector is empty"));
-    }
-    let bytes = process.read_bytes(start, count * STAT_STRIDE)?;
+    let bytes = read_player_stats(process, player)?;
     for entry in bytes.chunks_exact(STAT_STRIDE) {
         let id = i32_at(entry, 0);
         if id == FLASK_CHARGES_USED_STAT {
@@ -33,6 +26,17 @@ pub fn player_charge_modifier(process: &Process, player: usize) -> io::Result<i3
         }
     }
     Ok(0)
+}
+
+pub(super) fn read_player_stats(process: &Process, player: usize) -> io::Result<Vec<u8>> {
+    let stats = resolve_component(process, player, "Stats")
+        .ok_or_else(|| invalid("PoE1 player Stats component unavailable"))?;
+    let data = read_ptr(process, stats + STATS_DATA_PTR)?;
+    let (start, count) = read_vector(process, data + STATS_VECTOR, STAT_STRIDE, MAX_STATS)?;
+    if count == 0 {
+        return Err(invalid("PoE1 player Stats vector is empty"));
+    }
+    process.read_bytes(start, count * STAT_STRIDE)
 }
 
 /// Flask charge-cost and recovery type are classified from the same existing

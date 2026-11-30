@@ -435,6 +435,7 @@ fn emergency_bypasses_real_gradual_life_recovery_only_below_floor() {
         flask_slot: Some(0),
         buff_type: 4,
         time_left: 2.0,
+        counter: Default::default(),
     });
     vitals.health.current = 40;
     assert_eq!(
@@ -483,6 +484,7 @@ fn emergency_requires_true_instant_not_partial_or_unverified_flask() {
         flask_slot: Some(0),
         buff_type: 4,
         time_left: 2.0,
+        counter: Default::default(),
     });
     vitals.health.current = 20;
     for kind in [RecoveryKind::Gradual, RecoveryKind::PartialInstant] {
@@ -528,6 +530,7 @@ fn outstanding_life_input_does_not_suppress_nearby_utility_scanning() {
         flask_slot: Some(0),
         buff_type: 4,
         time_left: 2.0,
+        counter: Default::default(),
     });
     assert!(!needs_nearby_guarded(
         &config, vitals, &flasks, &effects, true, true,
@@ -552,6 +555,7 @@ fn mana_does_not_gain_life_emergency_bypass() {
         flask_slot: Some(0),
         buff_type: 4,
         time_left: 2.0,
+        counter: Default::default(),
     });
     assert_eq!(
         choose_action(&config, vitals, &flasks, &effects, true),

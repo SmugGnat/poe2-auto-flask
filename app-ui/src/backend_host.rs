@@ -38,6 +38,7 @@ fn detected_skills(present: Option<&BTreeSet<SkillId>>) -> DetectedSkills {
         known: true,
         bladefall: present.contains(&SkillId::BladefallOfTrarthus),
         blood_rage: present.contains(&SkillId::BloodRage),
+        bone_offering: present.contains(&SkillId::BoneOffering),
         convocation: present.contains(&SkillId::Convocation),
         focus: present.contains(&SkillId::Focus),
         immortal_call: present.contains(&SkillId::ImmortalCall),
@@ -140,6 +141,13 @@ impl BackendHost {
                 let mut editor = ui_editor.borrow_mut();
                 let game_focused = state.backend.as_ref().is_some_and(|s| s.focused)
                     && !editor.backend_status.as_ref().is_some_and(|s| s.focused);
+                let target = |status: Option<&BackendStatus>| {
+                    status.and_then(|s| Some((s.game?, s.process_id?)))
+                };
+                if target(state.backend.as_ref()) != target(editor.backend_status.as_ref()) {
+                    editor.rule_preview.invalidate();
+                    ui.set_rule_feedback("".into());
+                }
                 editor.backend_status = state.backend;
                 editor.update_backend_state(&ui);
                 drop(editor);

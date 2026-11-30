@@ -21,6 +21,10 @@ use poe2_auto_flask::{config, game, input, poe1, profiles};
 mod backend_host;
 #[cfg(windows)]
 mod desktop;
+#[cfg(windows)]
+mod rules_ui;
+#[cfg(windows)]
+mod skill_names;
 
 use config::Config;
 use game::Game;
@@ -313,6 +317,12 @@ fn disk_file_state(path: &Path) -> Option<(u64, SystemTime)> {
 }
 
 struct Editor {
+    #[cfg(windows)]
+    rule_selection: rules_ui::Selection,
+    #[cfg(windows)]
+    binding_owner: Option<rules_ui::BindingOwner>,
+    #[cfg(windows)]
+    rule_preview: rules_ui::Preview,
     backend_status: Option<BackendStatus>,
     store: ProfileStore,
     game: Game,
@@ -337,6 +347,12 @@ impl Editor {
         let edit = store.profile_for_edit(game, &id)?;
         let saved_config = edit.config.clone();
         let mut editor = Self {
+            #[cfg(windows)]
+            rule_selection: rules_ui::Selection::default(),
+            #[cfg(windows)]
+            binding_owner: None,
+            #[cfg(windows)]
+            rule_preview: rules_ui::Preview::default(),
             backend_status: None,
             store,
             game,
@@ -488,6 +504,7 @@ impl Editor {
         ui.set_molten_expanded(sections.molten_shell_expanded);
         ui.set_blood_expanded(sections.blood_rage_expanded);
         ui.set_offering_expanded(sections.spirit_offering_expanded);
+        ui.set_bone_offering_expanded(sections.bone_offering_expanded);
         ui.set_steel_expanded(sections.steelskin_expanded);
         ui.set_bladefall_expanded(sections.bladefall_of_trarthus_expanded);
         ui.set_convocation_expanded(sections.convocation_expanded);
@@ -543,7 +560,14 @@ impl Editor {
         ui.set_offering_key(offering.key.as_str().into());
         ui.set_offering_radius(f32::from(offering.nearby_radius));
         ui.set_offering_count((offering.nearby_minimum_count as i32).to_string().into());
+        let bone = &c.poe1.skills.bone_offering;
+        ui.set_bone_offering_enabled(bone.enabled);
+        ui.set_bone_offering_key(bone.key.as_str().into());
+        ui.set_bone_offering_radius(f32::from(bone.nearby_radius));
+        ui.set_bone_offering_count(bone.nearby_minimum_count.to_string().into());
         self.update_utility(ui);
+        #[cfg(windows)]
+        rules_ui::refresh(self, ui);
     }
 
     fn update_utility(&self, ui: &AppWindow) {
@@ -587,6 +611,16 @@ impl Editor {
     }
 
     fn snapshot(&self, ui: &AppWindow) -> io::Result<Config> {
+        let draft = self.collect_draft(ui)?;
+        if let Err(error) = draft.validate() {
+            #[cfg(windows)]
+            rules_ui::check_edited_binding(&draft, self.binding_owner.as_ref())?;
+            return Err(error);
+        }
+        Ok(draft)
+    }
+
+    fn collect_draft(&self, ui: &AppWindow) -> io::Result<Config> {
         let mut c = self.edit.config.clone();
         c.health.enabled = ui.get_life_enabled();
         if c.health.enabled {
@@ -709,8 +743,19 @@ impl Editor {
                     parse_integer(&ui.get_offering_count(), "Spirit Offering corpses", 1, 512)?
                         as u16;
             }
+            let bone = &mut c.poe1.skills.bone_offering;
+            bone.enabled = ui.get_bone_offering_enabled();
+            if bone.enabled {
+                update_skill_key(&mut bone.key, &ui.get_bone_offering_key());
+                bone.nearby_radius = ui.get_bone_offering_radius() as u16;
+                bone.nearby_minimum_count = parse_integer(
+                    &ui.get_bone_offering_count(),
+                    "Bone Offering corpses",
+                    1,
+                    512,
+                )? as u16;
+            }
         }
-        c.validate()?;
         Ok(c)
     }
 
@@ -789,6 +834,11 @@ impl Editor {
             .profile_for_edit(self.game, self.store.active_profile_id())?;
         self.saved_config = self.edit.config.clone();
         self.utility = UTILITY_TYPES[0];
+        #[cfg(windows)]
+        {
+            self.rule_selection = rules_ui::Selection::default();
+            self.binding_owner = None;
+        }
         self.observed_disk = self.current_disk_state();
         Ok(())
     }
@@ -921,16 +971,21 @@ fn format_skill_key(
         (false, false, true, false) => "Alt+",
         _ => return SharedString::default(),
     };
-    let mut chars = text.chars();
-    let (Some(key), None) = (chars.next(), chars.next()) else {
-        return SharedString::default();
-    };
-    let key = if key.is_ascii_alphanumeric() {
-        key.to_ascii_uppercase().to_string()
-    } else if (char::from(Key::F1)..=char::from(Key::F12)).contains(&key) {
-        format!("F{}", u32::from(key) - u32::from(char::from(Key::F1)) + 1)
-    } else {
-        return SharedString::default();
+    let key = match text.as_str() {
+        "Right Click" | "Middle Click" => text.to_string(),
+        _ => {
+            let mut chars = text.chars();
+            let (Some(key), None) = (chars.next(), chars.next()) else {
+                return SharedString::default();
+            };
+            if key.is_ascii_alphanumeric() {
+                key.to_ascii_uppercase().to_string()
+            } else if (char::from(Key::F1)..=char::from(Key::F12)).contains(&key) {
+                format!("F{}", u32::from(key) - u32::from(char::from(Key::F1)) + 1)
+            } else {
+                return SharedString::default();
+            }
+        }
     };
     skill_binding(&format!("{modifier}{key}"), "Keybind").map_or_else(
         |_| SharedString::default(),
@@ -1163,6 +1218,8 @@ fn profile_root(explicit: Option<PathBuf>, #[cfg(windows)] legacy: &Path) -> io:
 
 fn bind_profile_editor(window: &AppWindow, editor: &Rc<RefCell<Editor>>) {
     bind_field_input(window);
+    #[cfg(windows)]
+    rules_ui::bind(window, editor);
     {
         let state = editor.clone();
         let weak = window.as_weak();
@@ -1176,6 +1233,7 @@ fn bind_profile_editor(window: &AppWindow, editor: &Rc<RefCell<Editor>>) {
                     molten_shell_expanded: ui.get_molten_expanded(),
                     blood_rage_expanded: ui.get_blood_expanded(),
                     spirit_offering_expanded: ui.get_offering_expanded(),
+                    bone_offering_expanded: ui.get_bone_offering_expanded(),
                     steelskin_expanded: ui.get_steel_expanded(),
                     bladefall_of_trarthus_expanded: ui.get_bladefall_expanded(),
                     convocation_expanded: ui.get_convocation_expanded(),
@@ -1202,8 +1260,28 @@ fn bind_profile_editor(window: &AppWindow, editor: &Rc<RefCell<Editor>>) {
         let weak = window.as_weak();
         window.on_profile_draft_changed(move || {
             if let Some(ui) = weak.upgrade() {
-                ui.set_dirty_settings(state.borrow().is_dirty(&ui));
+                let editor = state.borrow();
+                ui.set_dirty_settings(editor.is_dirty(&ui));
+                #[cfg(windows)]
+                if ui.get_page() == 1 {
+                    rules_ui::update_preset_error(&editor, &ui);
+                }
             }
+        });
+    }
+    #[cfg(windows)]
+    {
+        let state = editor.clone();
+        let weak = window.as_weak();
+        window.on_preset_toggled(move |name, enabled| {
+            let Some(ui) = weak.upgrade() else {
+                return;
+            };
+            let mut editor = state.borrow_mut();
+            if enabled {
+                editor.binding_owner = Some(rules_ui::BindingOwner::Preset(name));
+            }
+            rules_ui::update_preset_error(&editor, &ui);
         });
     }
     {
@@ -1255,6 +1333,11 @@ fn bind_profile_editor(window: &AppWindow, editor: &Rc<RefCell<Editor>>) {
                 let result = (|| -> io::Result<()> {
                     let mut editor = state.borrow_mut();
                     let config = editor.snapshot(&ui)?;
+                    #[cfg(windows)]
+                    poe2_auto_flask::rule_runtime::check_flask_keys(
+                        editor.game,
+                        &config.custom_rules,
+                    )?;
                     let mut edit = editor.edit.clone();
                     edit.config = config;
                     editor.store.save_edited(edit)?;
@@ -1271,7 +1354,20 @@ fn bind_profile_editor(window: &AppWindow, editor: &Rc<RefCell<Editor>>) {
                         ui.set_dirty_settings(false);
                         status(&ui, "Saved");
                     }
-                    Err(e) => status_error(&ui, format!("Save failed: {e}")),
+                    Err(e) => {
+                        #[cfg(windows)]
+                        if rules_ui::reveal_validation(&mut state.borrow_mut(), &ui, &e) {
+                            return;
+                        }
+                        #[cfg(windows)]
+                        if let Some(message) = rules_ui::preset_key_conflict(&e) {
+                            ui.set_error_line("".into());
+                            ui.set_page(1);
+                            ui.set_preset_key_error(message.into());
+                            return;
+                        }
+                        status_error(&ui, format!("Save failed: {e}"));
+                    }
                 }
             }
         });
@@ -1286,6 +1382,11 @@ fn bind_profile_editor(window: &AppWindow, editor: &Rc<RefCell<Editor>>) {
                     let current = editor.edit.info.id.clone();
                     editor.edit = editor.store.profile_for_edit(editor.game, &current)?;
                     editor.saved_config = editor.edit.config.clone();
+                    #[cfg(windows)]
+                    {
+                        editor.rule_selection = rules_ui::Selection::default();
+                        editor.binding_owner = None;
+                    }
                     editor.update_values(&ui);
                     Ok(())
                 })();
@@ -1382,6 +1483,8 @@ impl Presentation {
             return;
         }
         ui.set_presentation_active(active);
+        #[cfg(windows)]
+        self.editor.borrow().rule_preview.set_visible(active);
         ui.invoke_presentation_changed(active);
         if active {
             ui.invoke_refresh_backend();
@@ -1874,7 +1977,7 @@ mod tests {
     use super::*;
     use std::sync::{Mutex, MutexGuard};
 
-    fn init_slint_test() -> MutexGuard<'static, ()> {
+    pub(super) fn init_slint_test() -> MutexGuard<'static, ()> {
         // The Windows test executable can exit early under Proton when
         // several headless Slint contexts initialize at once.
         static SLINT_TESTS: Mutex<()> = Mutex::new(());
@@ -1883,6 +1986,573 @@ mod tests {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         i_slint_backend_testing::init_no_event_loop();
         guard
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn custom_rule_counter_conditions_round_trip() {
+        use i_slint_backend_testing::{AccessibleRole, ElementHandle};
+        use poe2_auto_flask::rules::Field;
+        use slint::platform::PointerEventButton;
+        use slint::{Model, ModelRc, VecModel};
+
+        let _slint = init_slint_test();
+        let path = env::temp_dir().join(format!("auto-flask-rule-counters-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&path);
+        let missing = path.join("missing.toml");
+        let mut state = Editor::open(path.clone(), &missing).unwrap();
+        let ui = AppWindow::new().unwrap();
+        ui.window().set_size(PhysicalSize::new(780, 850));
+        state.update_ui(&ui);
+        let editor = Rc::new(RefCell::new(state));
+        bind_profile_editor(&ui, &editor);
+        ui.set_page(4);
+        ui.show().unwrap();
+        ui.invoke_rule_command("new-rule".into());
+        ui.invoke_rule_edit("name".into(), "Charges".into());
+        ui.invoke_rule_edit("skill".into(), "IntimidatingCry".into());
+        ui.invoke_rule_edit("key".into(), "T".into());
+        let select_kind = |label: &str| {
+            let position = ui
+                .get_rule_panel()
+                .kinds
+                .iter()
+                .position(|item| item == label)
+                .unwrap();
+            ui.invoke_rule_select("field".into(), position as i32);
+        };
+        select_kind("Buff");
+        ui.invoke_rule_edit("id".into(), "herald_of_agony_stack".into());
+        ui.invoke_rule_select("mode".into(), 2);
+        ui.invoke_rule_edit("value".into(), "15".into());
+        ui.invoke_rule_edit("source-skill".into(), "HeraldOfAgony".into());
+        ui.invoke_rule_command("stackable-buffs".into());
+        assert!(ui
+            .get_rule_stackable_buffs()
+            .iter()
+            .any(|entry| entry.id == "fortification"));
+        assert!(ui
+            .get_rule_stackable_buffs()
+            .iter()
+            .any(|entry| entry.id == "herald_of_agony_stack"));
+        assert!(!ui
+            .get_rule_stackable_buffs()
+            .iter()
+            .any(|entry| entry.id == "onslaught"));
+        assert!(
+            ElementHandle::find_by_accessible_label(&ui, "Buff Source Skill")
+                .next()
+                .is_some()
+        );
+        ui.invoke_rule_edit("id".into(), "fortify".into());
+        assert_eq!(ui.get_rule_panel().selected_label, "fortification");
+        ui.invoke_rule_edit("id".into(), "herald_of_agony_stack".into());
+
+        ui.invoke_rule_group("add-condition".into(), 0, 0);
+        select_kind("Skill");
+        ui.invoke_rule_select("mode".into(), 2);
+        ui.invoke_rule_command("stored-use-skills".into());
+        assert!(ui
+            .get_rule_stored_use_skills()
+            .iter()
+            .any(|entry| entry.id == "FlameDash"));
+        ui.invoke_rule_edit("id".into(), "Dash".into());
+        assert_eq!(
+            ui.get_rule_panel().modes.row_data(2).unwrap(),
+            "Uses Remaining"
+        );
+        ui.invoke_rule_group("add-condition".into(), 0, 0);
+        select_kind("Exerted Attacks");
+        ui.invoke_rule_command("warcries".into());
+        assert!(ui
+            .get_rule_warcries()
+            .iter()
+            .any(|entry| entry.id == "IntimidatingCry"));
+        assert!(!ui
+            .get_rule_warcries()
+            .iter()
+            .any(|entry| entry.id == "BloodRage"));
+        let click = |label: &str| {
+            ElementHandle::find_by_accessible_label(&ui, label)
+                .find(|element| element.accessible_role() == Some(AccessibleRole::Button))
+                .unwrap()
+                .mock_single_click(PointerEventButton::Left);
+            i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(16));
+        };
+        let menu = || {
+            ElementHandle::find_by_element_id(&ui, "SelectField::menu-scroll")
+                .next()
+                .unwrap()
+        };
+        i_slint_backend_testing::mock_elapsed_time(Duration::ZERO);
+        let condition_field = ElementHandle::find_by_accessible_label(&ui, "Condition ID")
+            .next()
+            .unwrap();
+        let field_top = condition_field.absolute_position().y;
+        let field_bottom = field_top + condition_field.size().height;
+        // Seven rows need to open above. Two rows would fit below as well.
+        ui.window()
+            .set_size(PhysicalSize::new(780, (field_bottom + 170.0) as u32));
+        i_slint_backend_testing::mock_elapsed_time(Duration::ZERO);
+        click("Condition ID");
+        assert_eq!(menu().size().height, 217.0);
+        assert!(menu().absolute_position().y + menu().size().height < field_top);
+        let entries: Vec<_> = ui
+            .get_rule_warcries()
+            .iter()
+            .filter(|entry| matches!(entry.id.as_str(), "IntimidatingCry" | "RallyingCry"))
+            .collect();
+        ui.set_rule_warcries(ModelRc::new(VecModel::from(entries)));
+        i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(16));
+        assert_eq!(menu().size().height, 62.0);
+        assert!(menu().absolute_position().y + menu().size().height < field_top);
+        click("Intimidating Cry");
+        ui.invoke_rule_edit("value".into(), "0".into());
+        assert_eq!(ui.get_rule_panel().selected_label, "Intimidating Cry");
+        assert_eq!(
+            ui.get_rule_panel()
+                .groups
+                .row_data(0)
+                .unwrap()
+                .conditions
+                .row_data(2)
+                .unwrap()
+                .gem,
+            0
+        );
+        ui.invoke_save_settings();
+        assert!(!ui.get_dirty_settings(), "{}", ui.get_displayed_error());
+
+        let saved = Editor::open(path.clone(), &missing).unwrap();
+        let conditions = &saved.edit.config.custom_rules.rules[0].branches[0].groups[0].conditions;
+        assert_eq!(
+            conditions
+                .iter()
+                .map(|condition| condition.field)
+                .collect::<Vec<_>>(),
+            [
+                Field::BuffStacks,
+                Field::SkillUsesRemaining,
+                Field::ExertedAttacks
+            ]
+        );
+        assert_eq!(conditions[0].id, "herald_of_agony_stack");
+        assert_eq!(conditions[0].source_skill, "HeraldOfAgony");
+        assert_eq!(conditions[1].id, "Dash");
+        assert_eq!(conditions[2].id, "IntimidatingCry");
+        fs::remove_dir_all(path).unwrap();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn custom_rule_editor_round_trips_groups_and_discards_drafts() {
+        use i_slint_backend_testing::{AccessibleRole, ElementHandle};
+        use poe2_auto_flask::rules::{Evaluator, Field, MatchMode};
+        use slint::platform::{Key, PointerEventButton, WindowEvent};
+        use slint::Model;
+
+        let _slint = init_slint_test();
+        let path = env::temp_dir().join(format!("auto-flask-rules-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&path);
+        let missing = path.join("missing.toml");
+        let mut state = Editor::open(path.clone(), &missing).unwrap();
+        let ui = AppWindow::new().unwrap();
+        ui.window().set_size(PhysicalSize::new(780, 1300));
+        state.update_ui(&ui);
+        let editor = Rc::new(RefCell::new(state));
+        bind_profile_editor(&ui, &editor);
+        ui.set_page(4);
+        ui.show().unwrap();
+
+        let click = |label: &str, role: Option<AccessibleRole>| {
+            i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(16));
+            let button = ElementHandle::find_by_accessible_label(&ui, label)
+                .find(|element| role.is_none() || element.accessible_role() == role)
+                .unwrap_or_else(|| panic!("Missing control {label}"));
+            button.mock_single_click(PointerEventButton::Left);
+        };
+        let button = |label| click(label, Some(AccessibleRole::Button));
+        assert_eq!(ui.get_rule_rows().row_count(), 0);
+        button("Enable Custom Rules");
+        assert!(
+            editor.borrow().edit.config.custom_rules.enabled,
+            "UI value: {}",
+            ui.get_rule_profile_enabled()
+        );
+        let has_control = |label| {
+            ElementHandle::find_by_accessible_label(&ui, label)
+                .next()
+                .is_some()
+        };
+        button("New Rule");
+        assert!(has_control("Back to Rules"));
+        assert!(!has_control("New Rule"));
+        assert_eq!(ui.get_rule_name().as_str(), "");
+        assert_eq!(ui.get_rule_error_field().as_str(), "");
+        let press = |text| ui.window().dispatch_event(WindowEvent::KeyPressed { text });
+        let release = |text| {
+            ui.window()
+                .dispatch_event(WindowEvent::KeyReleased { text })
+        };
+        let type_key = |text: SharedString| {
+            press(text.clone());
+            release(text);
+        };
+        for ch in "Rare pack".chars() {
+            type_key(ch.to_string().into());
+        }
+        assert_eq!(
+            editor.borrow().edit.config.custom_rules.rules[0].name,
+            "Rare pack"
+        );
+        press(Key::Control.into());
+        type_key("a".into());
+        release(Key::Control.into());
+        type_key(Key::Backspace.into());
+        assert_eq!(ui.get_rule_name().as_str(), "");
+        button("Back to Rules");
+        button("Save");
+        assert!(has_control("Back to Rules"));
+        assert_eq!(ui.get_rule_error_field().as_str(), "name");
+        assert!(ui.get_displayed_error().contains("Enter a rule name"));
+        assert!(Editor::open(path.clone(), &missing)
+            .unwrap()
+            .edit
+            .config
+            .custom_rules
+            .rules
+            .is_empty());
+        for ch in "Rare pack".chars() {
+            type_key(ch.to_string().into());
+        }
+        assert_eq!(ui.get_rule_name().as_str(), "Rare pack");
+        assert_eq!(ui.get_rule_error_field().as_str(), "");
+        assert!(ui.get_displayed_error().is_empty());
+        type_key(Key::Return.into());
+        button("Enable Rare pack");
+        assert!(editor.borrow().edit.config.custom_rules.rules[0].enabled);
+        button("Rule Keybind");
+        ElementHandle::find_by_accessible_label(&ui, "Rule Keybind")
+            .next()
+            .unwrap()
+            .mock_single_click(PointerEventButton::Middle);
+        assert_eq!(ui.get_rule_panel().key.as_str(), "Middle Click");
+        ui.invoke_rule_edit("skill".into(), "bad skill".into());
+        assert_eq!(ui.get_rule_error_field().as_str(), "skill");
+        ui.invoke_save_settings();
+        assert!(ui.get_displayed_error().contains("exact skill ID"));
+        ui.invoke_rule_edit("skill".into(), "BloodRage".into());
+        assert_eq!(ui.get_rule_error_field().as_str(), "");
+        button("Cast Skill");
+        i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(16));
+        assert!(
+            ElementHandle::find_by_accessible_label(&ui, "Search or Type ID")
+                .next()
+                .is_some()
+        );
+        for ch in "CustomSkill".chars() {
+            type_key(ch.to_string().into());
+        }
+        type_key(Key::Return.into());
+        assert_eq!(
+            editor.borrow().edit.config.custom_rules.rules[0].branches[0]
+                .action
+                .skill,
+            "CustomSkill"
+        );
+        button("Cast Skill");
+        button("Blood Rage");
+        assert_eq!(
+            editor.borrow().edit.config.custom_rules.rules[0].branches[0]
+                .action
+                .skill,
+            "BloodRage"
+        );
+
+        button("Condition Mode");
+        let percent = ElementHandle::find_by_accessible_label(&ui, "Percent")
+            .find(|item| item.accessible_role() == Some(AccessibleRole::Button))
+            .unwrap();
+        assert!(percent.size().width >= 105.0);
+        button("Percent");
+        button("Evaluator");
+        let comparator = ElementHandle::find_by_accessible_label(&ui, "≥")
+            .find(|item| item.accessible_role() == Some(AccessibleRole::Button))
+            .unwrap();
+        assert!(comparator.size().width >= 70.0);
+        assert_eq!(
+            comparator.accessible_description().unwrap(),
+            "Greater than or equal to"
+        );
+        button("≥");
+
+        button("Add Condition");
+        let field = ui
+            .get_rule_panel()
+            .kinds
+            .iter()
+            .position(|field| field == "Nearby Enemies")
+            .unwrap();
+        ui.invoke_rule_select("field".into(), field as i32);
+        ui.invoke_rule_edit("value".into(), "3".into());
+        ui.invoke_rule_edit("radius".into(), "151".into());
+        button("Back to Rules");
+        button("Save");
+        assert_eq!(ui.get_rule_error_field().as_str(), "radius");
+        assert_eq!(ui.get_rule_panel().condition_index, 1);
+        ui.invoke_rule_edit("radius".into(), "100".into());
+        assert_eq!(ui.get_rule_error_field().as_str(), "");
+        ui.invoke_rule_select("rarity".into(), 2);
+        ui.invoke_rule_select("evaluator".into(), 2);
+        button("Add Group");
+        let kind = |label| {
+            ui.get_rule_panel()
+                .kinds
+                .iter()
+                .position(|field| field == label)
+                .unwrap() as i32
+        };
+        ui.invoke_rule_select("field".into(), kind("Buff"));
+        assert!(ui.get_displayed_error().is_empty());
+        ui.invoke_rule_command("test".into());
+        let message = ui.get_displayed_error();
+        assert_eq!(
+            message.as_str(),
+            "Error · Group 2 · Condition 1 · Enter a valid name or ID (1–128 characters)"
+        );
+        ui.window().set_size(PhysicalSize::new(780, 470));
+        i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(16));
+        let banner = ElementHandle::find_by_accessible_label(&ui, &message)
+            .next()
+            .unwrap();
+        let banner_y = banner.absolute_position().y;
+        ui.window().dispatch_event(WindowEvent::PointerScrolled {
+            position: slint::LogicalPosition::new(490.0, 340.0),
+            delta_x: 0.0,
+            delta_y: -280.0,
+        });
+        assert_eq!(banner.absolute_position().y, banner_y);
+        assert!(banner_y < 110.0);
+        ui.window().set_size(PhysicalSize::new(780, 1300));
+        button("Condition ID");
+        button("blood_rage");
+        assert!(ui.get_displayed_error().is_empty());
+        ui.invoke_rule_select("evaluator".into(), 1);
+        ui.invoke_rule_group("add-condition".into(), 1, 0);
+        ui.invoke_rule_select("field".into(), kind("Skill"));
+        ui.invoke_rule_select("mode".into(), 1);
+        assert!(ui.get_displayed_error().is_empty());
+        button("Condition ID");
+        button("Convocation");
+        button("Group Match");
+        ui.invoke_rule_group("add-condition".into(), 1, 0);
+        ui.invoke_rule_select("field".into(), kind("Owned Entity"));
+        button("Entity Source Skill");
+        button("Any Owned Entity");
+        button("Entity Source Skill");
+        i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(16));
+        for ch in "RaiseSpectre".chars() {
+            type_key(ch.to_string().into());
+        }
+        type_key(Key::Return.into());
+        ui.invoke_rule_select("mode".into(), 1);
+        assert_eq!(
+            ui.get_rule_panel().source_skill_label.as_str(),
+            "Raise Spectre"
+        );
+        assert!(ui.get_displayed_error().is_empty());
+        button("Condition ID");
+        assert!(
+            ElementHandle::find_by_element_id(&ui, "SelectField::menu-scroll")
+                .any(|panel| panel.size().height == 62.0)
+        );
+        let owned_buff = ElementHandle::find_by_accessible_label(&ui, "offering_defensive")
+            .find(|item| item.accessible_role() == Some(AccessibleRole::Button))
+            .unwrap();
+        assert!(owned_buff.size().width >= 300.0);
+        button("offering_defensive");
+        button("Back to Rules");
+        assert_eq!(ui.get_rule_panel().rule_index, -1);
+        assert!(has_control("New Rule"));
+        assert!(!has_control("Cast Skill"));
+        assert!(ui.get_dirty_settings());
+        click("Rare pack", None);
+        assert_eq!(ui.get_rule_panel().rule_index, -1);
+        let pencil = ElementHandle::find_by_accessible_label(&ui, "Edit Rare pack")
+            .next()
+            .unwrap();
+        let pos = pencil.absolute_position();
+        ui.window().dispatch_event(WindowEvent::PointerMoved {
+            position: slint::LogicalPosition::new(pos.x + 10.0, pos.y + 10.0),
+        });
+        i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(230));
+        assert!(ui.global::<StatusTooltipState>().get_visible());
+        button("Edit Rare pack");
+        assert!(!ui.global::<StatusTooltipState>().get_visible());
+        assert_eq!(ui.get_rule_name().as_str(), "Rare pack");
+        assert_eq!(ui.get_rule_panel().key.as_str(), "Middle Click");
+        assert_eq!(ui.get_rule_panel().groups.row_count(), 2);
+        let summary = ui
+            .get_rule_panel()
+            .groups
+            .row_data(0)
+            .unwrap()
+            .conditions
+            .row_data(1)
+            .unwrap()
+            .label;
+        assert!(summary.contains("Rare+"));
+        ui.invoke_rule_command("test".into());
+        assert!(
+            ui.get_rule_feedback().contains("Validation passed"),
+            "{}",
+            ui.get_rule_feedback()
+        );
+        ui.invoke_save_settings();
+        assert!(!ui.get_dirty_settings(), "{}", ui.get_rule_feedback());
+        let reopened = Editor::open(path.clone(), &missing).unwrap();
+        let custom = &reopened.edit.config.custom_rules;
+        assert!(custom.enabled);
+        let rule = &custom.rules[0];
+        assert!(rule.enabled);
+        assert_eq!(rule.name, "Rare pack");
+        let branch = &rule.branches[0];
+        assert_eq!(branch.mode, MatchMode::Any);
+        assert_eq!(branch.action.key, "Middle Click");
+        assert_eq!(branch.groups.len(), 2);
+        let nearby = &branch.groups[0].conditions[1];
+        assert_eq!(nearby.field, Field::NearbyEnemies);
+        assert_eq!(nearby.evaluator, Evaluator::Greater);
+        assert_eq!((nearby.value, nearby.radius, nearby.rarity), (3, 100, 2));
+        let buff = &branch.groups[1].conditions[0];
+        assert_eq!(
+            (buff.field, buff.evaluator, buff.id.as_str()),
+            (Field::PlayerBuff, Evaluator::NotEqual, "blood_rage")
+        );
+        let skill = &branch.groups[1].conditions[1];
+        assert_eq!(
+            (skill.field, skill.id.as_str()),
+            (Field::SkillReady, "Convocation")
+        );
+
+        let entity = &branch.groups[1].conditions[2];
+        assert_eq!(entity.entity_skill, "RaiseSpectre");
+        assert_eq!(
+            (entity.field, entity.id.as_str()),
+            (Field::OwnedEntityBuff, "offering_defensive")
+        );
+
+        button("Back to Rules");
+        assert_eq!(ui.get_rule_panel().rule_index, -1);
+        button("Actions for Rare pack");
+        button("Duplicate");
+        assert_eq!(ui.get_rule_panel().rule_index, 1);
+        assert_eq!(
+            ui.get_rule_rows().row_data(1).unwrap().name.as_str(),
+            "Rare pack Copy"
+        );
+        assert!(!ui.get_rule_rows().row_data(1).unwrap().enabled);
+        assert!(!has_control("Actions for Rare pack"));
+        button("Back to Rules");
+        button("Actions for Rare pack Copy");
+        button("Delete");
+        assert_eq!(ui.get_rule_rows().row_count(), 1);
+        button("Actions for Rare pack");
+        button("Rename");
+        assert_eq!(ui.get_rule_panel().rule_index, 0);
+        assert!(ui.get_rule_panel().focus_name);
+        ui.invoke_rule_edit("name".into(), "Unsaved Name".into());
+        ui.invoke_discard_settings();
+        assert!(!ui.get_dirty_settings());
+        assert_eq!(ui.get_rule_panel().rule_index, -1);
+        assert_eq!(editor.borrow().edit.config.custom_rules.rules.len(), 1);
+        assert_eq!(
+            ui.get_rule_rows().row_data(0).unwrap().name.as_str(),
+            "Rare pack"
+        );
+        ui.hide().unwrap();
+        fs::remove_dir_all(path).unwrap();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn shared_key_conflicts_point_to_the_rule_or_preset_just_enabled() {
+        use i_slint_backend_testing::{AccessibleRole, ElementHandle};
+        use poe2_auto_flask::rules::Rule;
+        use slint::platform::PointerEventButton;
+
+        let _slint = init_slint_test();
+        let path = env::temp_dir().join(format!("auto-flask-shared-key-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&path);
+        let missing = path.join("missing.toml");
+        let mut state = Editor::open(path.clone(), &missing).unwrap();
+        let mut config = state.edit.config.clone();
+        let mut first = Rule::new(1);
+        first.name = "Earlier Rule".into();
+        first.branches[0].action.key = "Ctrl+K".into();
+        let mut second = first.clone();
+        second.id = 2;
+        second.name = "Current Owner".into();
+        second.enabled = true;
+        config.custom_rules.enabled = true;
+        config.custom_rules.rules = vec![first, second];
+        config.poe1.skills.blood_rage.key = "Ctrl+K".into();
+        state
+            .store
+            .save_profile(Game::Poe1, &state.edit.info.id, config)
+            .unwrap();
+        state.reload_selected().unwrap();
+
+        let ui = AppWindow::new().unwrap();
+        ui.window().set_size(PhysicalSize::new(780, 1300));
+        state.update_ui(&ui);
+        let editor = Rc::new(RefCell::new(state));
+        bind_profile_editor(&ui, &editor);
+        ui.set_page(4);
+        ui.show().unwrap();
+        let button = |label: &str| {
+            i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(16));
+            ElementHandle::find_by_accessible_label(&ui, label)
+                .find(|el| el.accessible_role() == Some(AccessibleRole::Button))
+                .unwrap_or_else(|| panic!("Missing {label}"))
+                .mock_single_click(PointerEventButton::Left);
+        };
+
+        assert!(ui.get_displayed_error().is_empty());
+        button("Enable Earlier Rule");
+        assert_eq!(
+            ui.get_displayed_error().as_str(),
+            "Error · Earlier Rule · Ctrl+K is already used by Current Owner. Change the keybind."
+        );
+        ui.invoke_save_settings();
+        assert_eq!(ui.get_rule_name().as_str(), "Earlier Rule");
+        assert_eq!(ui.get_rule_error_field().as_str(), "key");
+        assert_eq!(
+            ui.get_displayed_error().as_str(),
+            "Error · Ctrl+K is already used by Current Owner. Change the keybind."
+        );
+        ui.invoke_rule_edit("key".into(), "Ctrl+L".into());
+        assert!(ui.get_displayed_error().is_empty());
+        ui.invoke_save_settings();
+
+        ui.set_page(1);
+        button("Blood Rage enabled");
+        assert_eq!(
+            ui.get_displayed_error().as_str(),
+            "Error · Blood Rage · Ctrl+K is already used by Current Owner. Change the keybind."
+        );
+        ui.invoke_save_settings();
+        assert!(ui.get_dirty_settings());
+        ui.set_blood_key("Ctrl+J".into());
+        i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(16));
+        assert!(ui.get_displayed_error().is_empty());
+        ui.invoke_save_settings();
+        assert!(!ui.get_dirty_settings());
+        let saved = Editor::open(path.clone(), &missing).unwrap();
+        assert!(saved.edit.config.poe1.skills.blood_rage.enabled);
+        assert_eq!(saved.edit.config.poe1.skills.blood_rage.key, "Ctrl+J");
+        ui.hide().unwrap();
+        fs::remove_dir_all(path).unwrap();
     }
 
     #[test]
@@ -2135,6 +2805,7 @@ mod tests {
             known: true,
             molten_shell: true,
             focus: true,
+            bone_offering: true,
             ..Default::default()
         };
         let empty = DetectedSkills {
@@ -2159,6 +2830,7 @@ mod tests {
         assert!(!has("Blood Rage enabled"));
         assert!(has("Molten Shell enabled"));
         assert!(has("Focus enabled"), "Disabled presets can be detected");
+        assert!(has("Bone Offering enabled"));
         assert!(!ui.get_dirty_settings());
         assert_eq!(editor.borrow().snapshot(&ui).unwrap(), config);
 
@@ -2175,6 +2847,7 @@ mod tests {
         flush();
         assert!(!has("Molten Shell enabled"));
         assert!(!has("Focus enabled"));
+        assert!(!has("Bone Offering enabled"));
         assert!(!ui.get_dirty_settings());
 
         ElementHandle::find_by_accessible_label(&ui, "Show all")
@@ -2245,6 +2918,8 @@ mod tests {
         config.poe1.skills.molten_shell.enabled = true;
         config.poe1.skills.blood_rage.enabled = true;
         config.poe1.skills.spirit_offering.enabled = true;
+        config.poe1.skills.bone_offering.enabled = true;
+        config.poe1.skills.bone_offering.key = "A".into();
         config.poe1.skills.steelskin.enabled = true;
         config.poe1.skills.bladefall_of_trarthus.enabled = true;
         config.poe1.skills.convocation.enabled = true;
@@ -2256,7 +2931,7 @@ mod tests {
             .unwrap();
         state.reload_selected().unwrap();
         let ui = AppWindow::new().unwrap();
-        ui.window().set_size(PhysicalSize::new(780, 1800));
+        ui.window().set_size(PhysicalSize::new(780, 2000));
         state.update_ui(&ui);
         let editor = Rc::new(RefCell::new(state));
         bind_profile_editor(&ui, &editor);
@@ -2279,6 +2954,7 @@ mod tests {
         let names = [
             "Bladefall of Trarthus",
             "Blood Rage",
+            "Bone Offering",
             "Convocation",
             "Focus",
             "Immortal Call",
@@ -2314,15 +2990,20 @@ mod tests {
             match index {
                 0 => ui.set_bladefall_key("Ctrl+F".into()),
                 1 => ui.set_blood_key("Shift+T".into()),
-                2 => ui.set_convocation_key("Alt+W".into()),
-                3 => {
+                2 => {
+                    ui.set_bone_offering_key("Alt+A".into());
+                    ui.set_bone_offering_count("2".into());
+                    ui.set_bone_offering_radius(75.0);
+                }
+                3 => ui.set_convocation_key("Alt+W".into()),
+                4 => {
                     ui.set_focus_key("Ctrl+G".into());
                     ui.set_focus_life("0".into());
                     ui.set_focus_shield("75".into());
                 }
-                4 => ui.set_immortal_key("Shift+D".into()),
-                5 => ui.set_molten_key("Ctrl+Q".into()),
-                6 => ui.set_offering_key("Alt+E".into()),
+                5 => ui.set_immortal_key("Shift+D".into()),
+                6 => ui.set_molten_key("Ctrl+Q".into()),
+                7 => ui.set_offering_key("Alt+E".into()),
                 _ => ui.set_steel_key("Ctrl+R".into()),
             }
             i_slint_backend_testing::mock_elapsed_time(Duration::ZERO);
@@ -2342,11 +3023,12 @@ mod tests {
             assert!(!match index {
                 0 => skills.bladefall_of_trarthus.enabled,
                 1 => skills.blood_rage.enabled,
-                2 => skills.convocation.enabled,
-                3 => skills.focus.enabled,
-                4 => skills.immortal_call.enabled,
-                5 => skills.molten_shell.enabled,
-                6 => skills.spirit_offering.enabled,
+                2 => skills.bone_offering.enabled,
+                3 => skills.convocation.enabled,
+                4 => skills.focus.enabled,
+                5 => skills.immortal_call.enabled,
+                6 => skills.molten_shell.enabled,
+                7 => skills.spirit_offering.enabled,
                 _ => skills.steelskin.enabled,
             });
             assert!(!has_keybind(name));
@@ -2368,6 +3050,7 @@ mod tests {
         // Reopen from disk with a fresh editor and component, like an app restart.
         let mut reopened = Editor::open(path.clone(), &path.join("missing.toml")).unwrap();
         let restored = AppWindow::new().unwrap();
+        restored.window().set_size(PhysicalSize::new(780, 850));
         reopened.update_ui(&restored);
         let reopened = Rc::new(RefCell::new(reopened));
         bind_profile_editor(&restored, &reopened);
@@ -2411,16 +3094,25 @@ mod tests {
         ui.window().set_size(PhysicalSize::new(780, 552));
         bind_field_input(&ui);
         ui.set_page(1);
+        ui.set_detected_skills(DetectedSkills {
+            known: true,
+            blood_rage: true,
+            bone_offering: true,
+            immortal_call: true,
+            molten_shell: true,
+            ..Default::default()
+        });
         ui.set_molten_enabled(true);
         ui.show().unwrap();
 
-        let click = |label| {
+        let click_with = |label, button| {
             ElementHandle::find_by_accessible_label(&ui, label)
                 .next()
                 .unwrap_or_else(|| panic!("Missing UI control: {label}"))
-                .mock_single_click(PointerEventButton::Left);
+                .mock_single_click(button);
             i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(16));
         };
+        let click = |label| click_with(label, PointerEventButton::Left);
         let press = |text: SharedString| {
             ui.window().dispatch_event(WindowEvent::KeyPressed { text });
         };
@@ -2438,6 +3130,20 @@ mod tests {
         type_key("q".into());
         release(Key::Control.into());
         assert_eq!(ui.get_molten_key().as_str(), "Ctrl+Q");
+        click_with("Molten Shell keybind", PointerEventButton::Right);
+        assert_eq!(ui.get_molten_key().as_str(), "Ctrl+Q");
+
+        click("Molten Shell keybind");
+        click_with("Molten Shell keybind", PointerEventButton::Right);
+        assert_eq!(ui.get_molten_key().as_str(), "Right Click");
+
+        click("Molten Shell keybind");
+        click("Molten Shell keybind");
+        assert_eq!(ui.get_molten_key().as_str(), "Right Click");
+        press(Key::Shift.into());
+        click_with("Molten Shell keybind", PointerEventButton::Middle);
+        release(Key::Shift.into());
+        assert_eq!(ui.get_molten_key().as_str(), "Shift+Middle Click");
 
         // Keep each key field visible in the normal compact window.
         ui.set_molten_enabled(false);
@@ -2459,6 +3165,14 @@ mod tests {
         type_key(Key::F13.into());
         type_key(Key::Escape.into());
         assert_eq!(ui.get_blood_key().as_str(), "Shift+B");
+
+        ui.set_blood_enabled(false);
+        ui.set_bone_offering_enabled(true);
+        click("Bone Offering keybind");
+        press(Key::Control.into());
+        type_key("e".into());
+        release(Key::Control.into());
+        assert_eq!(ui.get_bone_offering_key().as_str(), "Ctrl+E");
 
         ui.set_page(0);
         ui.set_utility_enabled(true);

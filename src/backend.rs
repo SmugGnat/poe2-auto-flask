@@ -105,7 +105,12 @@ fn run_inner(options: Options, control: &mut BackendControl) -> io::Result<()> {
                 config_manager.current(),
                 config_manager.current_from_file(),
             )?,
-            (Mode::Debug, Game::Poe1) => poe1::debug::run(&process, probe, nearby_debug)?,
+            (Mode::Debug, Game::Poe1) => poe1::debug::run(
+                &process,
+                probe,
+                nearby_debug,
+                config_manager.current().poe1.skills.bone_offering.enabled,
+            )?,
             (Mode::Auto, Game::Poe1) => {
                 poe1::automation::run(&process, probe, &mut config_manager, control)?
             }

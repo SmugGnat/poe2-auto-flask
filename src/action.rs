@@ -63,8 +63,8 @@ impl DispatchError {
     }
 }
 
-/// Recheck focus and Ctrl across policy validation. A read can finish after
-/// focus moved or after the user started a shortcut such as a price check.
+/// Recheck focus, Ctrl and the mouse target across policy validation. A read
+/// can finish after the user moves the pointer or starts a price check.
 /// The policy decides whether to re-sample memory, effects or chat.
 pub fn dispatch<T>(
     process: &Process,
@@ -73,7 +73,11 @@ pub fn dispatch<T>(
 ) -> Result<Dispatch<T>, DispatchError> {
     dispatch_with(
         action,
-        || is_process_foreground(process.pid()) && !control_is_down(),
+        || {
+            is_process_foreground(process.pid())
+                && !control_is_down()
+                && action.binding.pointer_allows(process.pid())
+        },
         validate,
         send_key,
     )

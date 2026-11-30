@@ -41,6 +41,7 @@ height = 552
 molten_shell_expanded = false
 blood_rage_expanded = true
 spirit_offering_expanded = false
+bone_offering_expanded = false
 steelskin_expanded = true
 bladefall_of_trarthus_expanded = true
 convocation_expanded = true
@@ -83,6 +84,10 @@ name. PoE2 profiles cannot carry nondefault PoE1-specific rules. Automation
 fields are documented in [PoE1 support](POE1_SUPPORT.md) and
 [`config.example.toml`](../config.example.toml); the latter is a legacy
 configuration example, not a complete profile.
+
+The optional `custom_rules` section stores the master switch, rules, branches
+and condition groups for each profile. Older profiles default to an empty,
+disabled rule list. See [Custom rules](CUSTOM_RULES.md).
 
 ## Migration and defaults
 

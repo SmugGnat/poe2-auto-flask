@@ -7,8 +7,10 @@ use std::time::{Duration, Instant};
 use crate::action::{dispatch, ActionRequest, Dispatch, DispatchError};
 use crate::config::{Config, ConfigManager, ConfigReload};
 use crate::engine::{GameAutomationPolicy, TickOutcome};
+use crate::game::Game;
 use crate::input::{is_process_foreground, KeyBinding};
 use crate::process::Process;
+use crate::rule_runtime::{RuleDispatch, RuleRuntime, RuleTick};
 use crate::session::GameSession;
 
 use super::activation::ActivationGuard;
@@ -46,6 +48,7 @@ struct Policy {
     run_tracker: RunTracker,
     skill_rules: Vec<SkillRule>,
     skill_attempts: BTreeMap<SkillId, SkillAttemptGuard>,
+    custom_rules: RuleRuntime,
     flask_read_warning: bool,
 }
 
@@ -59,6 +62,8 @@ struct FlaskCandidate {
 
 impl Policy {
     fn new(config: &Config) -> io::Result<Self> {
+        let mut custom_rules = RuleRuntime::default();
+        custom_rules.load(&config.custom_rules, false)?;
         Ok(Self {
             bindings: BindingManager::load()?,
             activation_guard: ActivationGuard::default(),
@@ -66,6 +71,7 @@ impl Policy {
             run_tracker: RunTracker::default(),
             skill_rules: configured_rules(&config.poe1.skills)?,
             skill_attempts: BTreeMap::new(),
+            custom_rules,
             flask_read_warning: false,
         })
     }
@@ -107,6 +113,13 @@ impl GameAutomationPolicy for Policy {
     fn on_config_reload(&mut self, event: ConfigReload, config: &Config) {
         match event {
             ConfigReload::Reloaded | ConfigReload::ProfileSwitched => {
+                if let Err(error) = self.custom_rules.load(
+                    &config.custom_rules,
+                    matches!(event, ConfigReload::ProfileSwitched),
+                ) {
+                    self.custom_rules = RuleRuntime::default();
+                    eprintln!("Custom rules unavailable: {error}");
+                }
                 // ConfigManager validated these presets before applying the reload.
                 if let Ok(rules) = configured_rules(&config.poe1.skills) {
                     self.skill_rules = rules;
@@ -135,6 +148,9 @@ impl GameAutomationPolicy for Policy {
     }
 
     fn bindings_pause(&self, toggle: crate::input::AutomationKey) -> Option<&'static str> {
+        if self.custom_rules.conflicts_with(toggle) {
+            return Some("PAUSED (automation key conflicts with a custom rule)");
+        }
         if self
             .skill_rules
             .iter()
@@ -217,7 +233,7 @@ impl GameAutomationPolicy for Policy {
         });
         if !flask_demand && !skill_demand {
             self.run_tracker.reset();
-            return Ok(TickOutcome::Status("ENABLED"));
+            return self.custom_tick(process, session, started, state.vitals);
         }
 
         // Shared state readers run once per tick, regardless of which policy
@@ -331,7 +347,7 @@ impl GameAutomationPolicy for Policy {
         }
 
         if flask.is_none() && skills.is_empty() {
-            return Ok(TickOutcome::Status("ENABLED"));
+            return self.custom_tick(process, session, started, state.vitals);
         }
 
         // A single fresh state check protects *both* candidates. Each
@@ -393,7 +409,29 @@ impl GameAutomationPolicy for Policy {
             {
                 continue;
             }
-            match dispatch(process, ActionRequest::skill(rule.key), || Ok(Some(()))) {
+            if rule.id == SkillId::BoneOffering {
+                match session.poe1_minion_bone_offering(process) {
+                    Ok(false) => {}
+                    Ok(true) => {
+                        self.defer_skill(rule.id, started);
+                        continue;
+                    }
+                    Err(error) => {
+                        if let Err(error) = session.poe1_verify_vitals(process) {
+                            return Ok(TickOutcome::RefreshFailed(error.to_string()));
+                        }
+                        self.defer_skill(rule.id, started);
+                        eprintln!("PoE1 Bone Offering minion state unavailable: {error}");
+                        continue;
+                    }
+                }
+            }
+            match dispatch(process, ActionRequest::skill(rule.key), || {
+                if rule.id == SkillId::BoneOffering && session.poe1_chat_active(process)? {
+                    return Ok(None);
+                }
+                Ok(Some(()))
+            }) {
                 Ok(Dispatch::Sent { sent_at, .. }) => {
                     self.mark_skill(rule.id, sent_at);
                     println!("{} -> {}", rule.id.label(), rule.key.label());
@@ -416,6 +454,68 @@ impl GameAutomationPolicy for Policy {
 }
 
 impl Policy {
+    fn custom_tick(
+        &mut self,
+        process: &Process,
+        session: &mut GameSession,
+        started: Instant,
+        vitals: crate::game_state::LiveVitals,
+    ) -> io::Result<TickOutcome> {
+        if !self.custom_rules.active() {
+            return Ok(TickOutcome::Status("ENABLED"));
+        }
+        let BindingState::Ready(flask_keys) = self.bindings.current() else {
+            return Ok(TickOutcome::Status(
+                "PAUSED (custom rule bindings unavailable)",
+            ));
+        };
+        match session.poe1_chat_active(process) {
+            Ok(true) => return Ok(TickOutcome::Status("PAUSED (chat or focus)")),
+            Ok(false) => {}
+            Err(error) => return Ok(TickOutcome::RefreshFailed(error.to_string())),
+        }
+        let area = match session.poe1_area(process) {
+            Ok(area) => area.clone(),
+            Err(error) => return Ok(TickOutcome::RefreshFailed(error.to_string())),
+        };
+        let reserved: Vec<_> = flask_keys
+            .iter()
+            .copied()
+            .chain(self.skill_rules.iter().map(|rule| rule.key))
+            .collect();
+        let attempts = &self.skill_attempts;
+        match self.custom_rules.tick(
+            RuleTick {
+                game: Game::Poe1,
+                process,
+                session,
+                vitals,
+                area: &area,
+                reserved: &reserved,
+                flask_keys,
+                flask_guard: &mut self.activation_guard,
+                now: started,
+            },
+            |name| {
+                SkillId::from_internal_name(name)
+                    .is_none_or(|id| skill_attempt_ready(attempts, id, started))
+            },
+        ) {
+            Ok(Some(RuleDispatch::Skill { name, sent_at })) => {
+                if let Some(skill) = SkillId::from_internal_name(&name) {
+                    self.mark_skill(skill, sent_at);
+                }
+            }
+            Ok(Some(RuleDispatch::Flask { slot, kind })) => self.rotation.record(slot, kind),
+            Ok(None) => {}
+            Err(DispatchError::Validation(error)) => {
+                return Ok(TickOutcome::RefreshFailed(error.to_string()))
+            }
+            Err(DispatchError::Input(error)) => eprintln!("Custom rule input failed: {error}"),
+        }
+        Ok(TickOutcome::Status("ENABLED"))
+    }
+
     fn select_flask(
         &mut self,
         process: &Process,

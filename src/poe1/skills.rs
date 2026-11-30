@@ -8,14 +8,42 @@ use crate::entity::resolve_component;
 use crate::process::Process;
 
 use super::offsets::{
-    ACTOR_COOLDOWNS, ACTOR_SKILLS, COOLDOWN_SKILL_ID, COOLDOWN_USES, COOLDOWN_VECTOR,
-    SKILL_DETAIL_CANNOT_USE, SKILL_DETAIL_GRANTED_ROW, SKILL_DETAIL_ID,
+    ACTIVE_SKILL_TYPES, ACTOR_COOLDOWNS, ACTOR_SKILLS, COOLDOWN_SKILL_ID, COOLDOWN_USES,
+    COOLDOWN_VECTOR, GRANTED_EFFECT_ACTIVE_SKILL, SKILL_DETAIL_CANNOT_USE,
+    SKILL_DETAIL_GRANTED_ROW, SKILL_DETAIL_ID,
 };
 use super::{invalid, plausible_ptr, read_player_id, read_ptr, Probe};
 
 const MAX_SKILLS: usize = 128;
 const MAX_NAMES: usize = 256;
 const NAME_UNITS: usize = 128;
+const COOLDOWN_STRIDE: usize = 0x48;
+
+pub(crate) struct DeploymentSkill {
+    pub name: String,
+    pub packed_id: u32,
+    pub source: u16,
+    pub tags: Option<SkillTags>,
+}
+
+#[derive(Default)]
+pub(crate) struct SkillTags {
+    pub creates_entity: bool,
+    pub warcry: bool,
+}
+
+impl DeploymentSkill {
+    fn new(name: String, packed_id: u32, tags: Option<SkillTags>) -> Self {
+        // Deployment records carry the low word of the Actor's packed
+        // skill ID. The ActiveSkills row index identifies the definition.
+        Self {
+            name,
+            packed_id,
+            source: packed_id as u16,
+            tags,
+        }
+    }
+}
 
 /// Stable PoE1 skill identifier. Adding a skill doesn't add a new scheduler.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -23,6 +51,7 @@ pub enum SkillId {
     MoltenShell,
     BloodRage,
     SpiritOffering,
+    BoneOffering,
     Steelskin,
     BladefallOfTrarthus,
     Convocation,
@@ -31,10 +60,17 @@ pub enum SkillId {
 }
 
 impl SkillId {
-    pub(super) const ALL: [Self; 8] = [
+    pub fn from_internal_name(name: &str) -> Option<Self> {
+        Self::ALL
+            .into_iter()
+            .find(|skill| skill.matches_internal_name(name))
+    }
+
+    pub(super) const ALL: [Self; 9] = [
         Self::MoltenShell,
         Self::BloodRage,
         Self::SpiritOffering,
+        Self::BoneOffering,
         Self::Steelskin,
         Self::BladefallOfTrarthus,
         Self::Convocation,
@@ -47,6 +83,7 @@ impl SkillId {
             Self::MoltenShell => "Molten Shell",
             Self::BloodRage => "Blood Rage",
             Self::SpiritOffering => "Spirit Offering",
+            Self::BoneOffering => "Bone Offering",
             Self::Steelskin => "Steelskin",
             Self::BladefallOfTrarthus => "Bladefall of Trarthus",
             Self::Convocation => "Convocation",
@@ -67,6 +104,10 @@ impl SkillId {
             Self::SpiritOffering => {
                 name.eq_ignore_ascii_case("SpiritOffering")
                     || name.eq_ignore_ascii_case("spirit_offering")
+            }
+            Self::BoneOffering => {
+                name.eq_ignore_ascii_case("BoneOffering")
+                    || name.eq_ignore_ascii_case("bone_offering")
             }
             Self::Steelskin => {
                 name.eq_ignore_ascii_case("QuickGuard")
@@ -111,18 +152,85 @@ pub enum SkillReadiness {
 pub struct SkillCache {
     actor: Option<usize>,
     names: HashMap<usize, String>,
+    deployment_rows: HashMap<usize, usize>,
+}
+
+struct SkillMatches<K> {
+    found: BTreeMap<K, (u32, bool)>,
+    ambiguous: BTreeSet<K>,
+}
+
+impl<K: Clone + Ord> SkillMatches<K> {
+    fn record(&mut self, key: K, data: (u32, bool)) {
+        record_match(&mut self.found, &mut self.ambiguous, key, data);
+    }
+}
+
+pub(crate) struct NamedSkills {
+    readiness: BTreeMap<String, SkillReadiness>,
+    uses: BTreeMap<String, Option<StoredUses>>,
+}
+
+impl NamedSkills {
+    pub(crate) fn readiness(&self, name: &str) -> SkillReadiness {
+        match named_value(&self.readiness, name) {
+            Ok(Some(status)) => status,
+            Ok(None) => SkillReadiness::NotFound,
+            Err(()) => SkillReadiness::Ambiguous,
+        }
+    }
+
+    pub(crate) fn uses_remaining(&self, name: &str) -> Option<u32> {
+        Some(
+            named_value(&self.uses, name)
+                .ok()
+                .flatten()
+                .flatten()?
+                .remaining,
+        )
+    }
+
+    pub(crate) fn skills_with_stored_uses(&self) -> Vec<String> {
+        self.uses
+            .iter()
+            .filter(|(_, uses)| uses.is_some_and(|uses| uses.maximum > 1))
+            .map(|(name, _)| name.clone())
+            .collect()
+    }
+}
+
+#[derive(Clone, Copy)]
+struct StoredUses {
+    maximum: u32,
+    remaining: u32,
+}
+
+fn named_value<T: Copy>(skills: &BTreeMap<String, T>, name: &str) -> Result<Option<T>, ()> {
+    if let Some(alias) = SkillId::from_internal_name(name) {
+        let mut matches = skills
+            .iter()
+            .filter(|(observed, _)| alias.matches_internal_name(observed))
+            .map(|(_, state)| *state);
+        let first = matches.next();
+        if matches.next().is_some() {
+            return Err(());
+        }
+        return Ok(first);
+    }
+    Ok(skills.get(&name.to_ascii_lowercase()).copied())
 }
 
 #[derive(Default)]
-struct SkillMatches {
-    found: BTreeMap<SkillId, (u32, bool)>,
-    ambiguous: BTreeSet<SkillId>,
+struct Cooldowns {
+    blocked: HashSet<u32>,
+    uses: HashMap<u32, Option<StoredUses>>,
 }
 
 impl SkillCache {
     pub fn clear(&mut self) {
         self.actor = None;
         self.names.clear();
+        self.deployment_rows.clear();
     }
 
     /// Presentation only. A detected skill is present even when the game
@@ -133,17 +241,23 @@ impl SkillCache {
         probe: &Probe,
     ) -> io::Result<BTreeSet<SkillId>> {
         let wanted = BTreeSet::from(SkillId::ALL);
-        let (_, matches) = self.scan_matches(process, probe, &wanted, true)?;
+        let (_, matches) = self.scan_matches(process, probe, true, |name, data, _, results| {
+            for &id in &wanted {
+                if id.matches_internal_name(name) {
+                    results.record(id, data);
+                }
+            }
+        })?;
         Ok(matches.found.into_keys().collect())
     }
 
-    fn scan_matches(
+    fn scan_matches<K: Clone + Ord>(
         &mut self,
         process: &Process,
         probe: &Probe,
-        wanted: &BTreeSet<SkillId>,
         verify_snapshot: bool,
-    ) -> io::Result<(usize, SkillMatches)> {
+        mut collect: impl FnMut(&str, (u32, bool), usize, &mut SkillMatches<K>),
+    ) -> io::Result<(usize, SkillMatches<K>)> {
         if read_player_id(process, probe.local_player)? != probe.player_id {
             self.clear();
             return Err(io::Error::new(
@@ -171,7 +285,10 @@ impl SkillCache {
 
         // Game skill ID and the Actor's base unusable flag. The static
         // definition name is cached across ticks, not the live usability.
-        let mut matches = SkillMatches::default();
+        let mut matches = SkillMatches {
+            found: BTreeMap::new(),
+            ambiguous: BTreeSet::new(),
+        };
         for entry in list.chunks_exact(16) {
             let details_ptr = u64_at(entry, 0) as usize;
             if !plausible_ptr(details_ptr) {
@@ -195,20 +312,15 @@ impl SkillCache {
                 self.names.insert(row, name);
             }
             let name = self.names.get(&row).expect("skill name was resolved");
-            for &skill in wanted {
-                if !skill.matches_internal_name(name) {
-                    continue;
-                }
-                record_match(
-                    &mut matches.found,
-                    &mut matches.ambiguous,
-                    skill,
-                    (
-                        u32_at(&details, SKILL_DETAIL_ID),
-                        details[SKILL_DETAIL_CANNOT_USE] != 0,
-                    ),
-                );
-            }
+            collect(
+                name,
+                (
+                    u32_at(&details, SKILL_DETAIL_ID),
+                    details[SKILL_DETAIL_CANNOT_USE] != 0,
+                ),
+                row,
+                &mut matches,
+            );
         }
 
         if verify_snapshot
@@ -232,77 +344,248 @@ impl SkillCache {
         probe: &Probe,
         requested: &[SkillId],
     ) -> io::Result<BTreeMap<SkillId, SkillReadiness>> {
-        let wanted: BTreeSet<SkillId> = requested.iter().copied().collect();
+        self.sample_matching(
+            process,
+            probe,
+            requested.iter().copied().collect(),
+            |id, name| id.matches_internal_name(name),
+            false,
+        )
+    }
+
+    /// Keep the game's identifier spelling for the on-demand UI catalog.
+    pub(crate) fn sample_ids(
+        &mut self,
+        process: &Process,
+        probe: &Probe,
+    ) -> io::Result<Vec<String>> {
+        let mut names = BTreeMap::new();
+        self.scan_matches::<()>(process, probe, true, |name, _, _, _| {
+            names
+                .entry(name.to_ascii_lowercase())
+                .or_insert_with(|| name.to_owned());
+        })?;
+        Ok(names.into_values().collect())
+    }
+
+    pub(crate) fn sample_named(
+        &mut self,
+        process: &Process,
+        probe: &Probe,
+    ) -> io::Result<NamedSkills> {
+        let (actor, matches) =
+            self.scan_matches(process, probe, true, |name, data, _, results| {
+                results.record(name.to_ascii_lowercase(), data);
+            })?;
+        let wanted = matches.found.keys().cloned().collect();
+        let cooldowns = self.sample_cooldowns(process, actor, &matches, true)?;
+        let readiness = classify(
+            &wanted,
+            &matches.found,
+            &matches.ambiguous,
+            &cooldowns.blocked,
+        );
+        let uses = matches
+            .found
+            .into_iter()
+            .map(|(name, (id, _))| {
+                let remaining = (!matches.ambiguous.contains(&name))
+                    .then(|| cooldowns.uses.get(&id).copied().flatten())
+                    .flatten();
+                (name, remaining)
+            })
+            .collect();
+        Ok(NamedSkills { readiness, uses })
+    }
+
+    fn sample_matching<K: Clone + Ord>(
+        &mut self,
+        process: &Process,
+        probe: &Probe,
+        wanted: BTreeSet<K>,
+        matches_name: impl Fn(&K, &str) -> bool,
+        verify_snapshot: bool,
+    ) -> io::Result<BTreeMap<K, SkillReadiness>> {
         if wanted.is_empty() {
             return Ok(BTreeMap::new());
         }
         if wanted.len() > MAX_SKILLS {
             return Err(invalid("PoE1 requested skill count exceeds limit"));
         }
-        let (actor, SkillMatches { found, ambiguous }) =
-            self.scan_matches(process, probe, &wanted, false)?;
+        let (actor, matches) =
+            self.scan_matches(process, probe, verify_snapshot, |name, data, _, results| {
+                for id in &wanted {
+                    if matches_name(id, name) {
+                        results.record(id.clone(), data);
+                    }
+                }
+            })?;
+        let cooldowns = self.sample_cooldowns(process, actor, &matches, false)?;
+        Ok(classify(
+            &wanted,
+            &matches.found,
+            &matches.ambiguous,
+            &cooldowns.blocked,
+        ))
+    }
 
-        // No cooldown read is necessary when every requested skill is
-        // absent or the Actor already reports it unusable.
-        if !found
-            .iter()
-            .any(|(id, (_, unavailable))| !unavailable && !ambiguous.contains(id))
-        {
-            return Ok(classify(&wanted, &found, &ambiguous, &HashSet::new()));
+    pub(crate) fn sample_deployment_skills(
+        &mut self,
+        process: &Process,
+        probe: &Probe,
+        read_types: bool,
+    ) -> io::Result<Vec<DeploymentSkill>> {
+        let mut skills = Vec::new();
+        self.scan_matches::<()>(process, probe, true, |name, (id, _), row, _| {
+            skills.push((name.to_owned(), id, row));
+        })?;
+        if !read_types {
+            return Ok(skills
+                .into_iter()
+                .map(|(name, id, _)| DeploymentSkill::new(name, id, None))
+                .collect());
+        }
+        if self.deployment_rows.len() + skills.len() > MAX_NAMES {
+            self.deployment_rows.clear();
+        }
+        Ok(skills
+            .into_iter()
+            .map(|(name, id, row)| {
+                let active_row = self.deployment_rows.get(&row).copied().or_else(|| {
+                    let effect = read_ptr(process, row).ok()?;
+                    let active_row =
+                        read_ptr(process, effect + GRANTED_EFFECT_ACTIVE_SKILL).ok()?;
+                    self.deployment_rows.insert(row, active_row);
+                    Some(active_row)
+                });
+                let tags = active_row.and_then(|row| read_skill_tags(process, row).ok());
+                DeploymentSkill::new(name, id, tags)
+            })
+            .collect())
+    }
+
+    fn sample_cooldowns<K: Clone + Ord>(
+        &self,
+        process: &Process,
+        actor: usize,
+        matches: &SkillMatches<K>,
+        include_uses: bool,
+    ) -> io::Result<Cooldowns> {
+        let mut ids = HashMap::new();
+        for (name, &(id, unavailable)) in &matches.found {
+            if !matches.ambiguous.contains(name) && (include_uses || !unavailable) {
+                *ids.entry(id).or_insert(false) |= !unavailable;
+            }
+        }
+        let mut cooldowns = Cooldowns::default();
+        if ids.is_empty() {
+            return Ok(cooldowns);
         }
 
-        let header = process.read_bytes(actor + ACTOR_COOLDOWNS, 16)?;
-        let first = u64_at(&header, 0) as usize;
-        let count = vector_count(first, u64_at(&header, 8) as usize, 0x48, MAX_SKILLS)?;
-        let records = if count == 0 {
-            Vec::new()
-        } else {
-            process.read_bytes(first, count * 0x48)?
-        };
-        let relevant_ids: HashSet<u32> = found
-            .iter()
-            .filter(|(skill, (_, unavailable))| !unavailable && !ambiguous.contains(skill))
-            .map(|(_, (game_id, _))| *game_id)
-            .collect();
-        let mut blocked = HashSet::new();
-        for record in records.chunks_exact(0x48) {
-            let id = u32_at(record, COOLDOWN_SKILL_ID);
-            if !relevant_ids.contains(&id) {
-                continue;
+        let records = match read_cooldowns(process, actor) {
+            Ok(records) => records,
+            Err(_) if ids.values().all(|&needs_readiness| !needs_readiness) => {
+                return Ok(cooldowns)
             }
+            Err(error) => return Err(error),
+        };
+        for record in records.chunks_exact(COOLDOWN_STRIDE) {
+            let id = u32_at(record, COOLDOWN_SKILL_ID);
+            let Some(&needs_readiness) = ids.get(&id) else {
+                continue;
+            };
             let max_uses = u32_at(record, COOLDOWN_USES);
             let first = u64_at(record, COOLDOWN_VECTOR) as usize;
             let last = u64_at(record, COOLDOWN_VECTOR + 8) as usize;
-            let active = vector_count(first, last, 16, MAX_SKILLS)?;
-            if max_uses == 0 || active >= max_uses as usize {
-                blocked.insert(id);
+            let active = vector_count(first, last, 16, MAX_SKILLS);
+            if include_uses {
+                let remaining = active
+                    .as_ref()
+                    .ok()
+                    .and_then(|&active| uses_remaining(max_uses, active))
+                    .map(|remaining| StoredUses {
+                        maximum: max_uses,
+                        remaining,
+                    });
+                cooldowns
+                    .uses
+                    .entry(id)
+                    .and_modify(|previous| *previous = None)
+                    .or_insert(remaining);
+            }
+            if needs_readiness && (active? >= max_uses as usize) {
+                cooldowns.blocked.insert(id);
             }
         }
-        Ok(classify(&wanted, &found, &ambiguous, &blocked))
+        Ok(cooldowns)
     }
+}
+
+fn uses_remaining(max_uses: u32, recovering: usize) -> Option<u32> {
+    if !(1..=MAX_SKILLS as u32).contains(&max_uses) {
+        return None;
+    }
+    max_uses.checked_sub(u32::try_from(recovering).ok()?)
+}
+
+fn read_cooldowns(process: &Process, actor: usize) -> io::Result<Vec<u8>> {
+    let header = process.read_bytes(actor + ACTOR_COOLDOWNS, 16)?;
+    let first = u64_at(&header, 0) as usize;
+    let count = vector_count(
+        first,
+        u64_at(&header, 8) as usize,
+        COOLDOWN_STRIDE,
+        MAX_SKILLS,
+    )?;
+    if count == 0 {
+        Ok(Vec::new())
+    } else {
+        process.read_bytes(first, count * COOLDOWN_STRIDE)
+    }
+}
+
+fn read_skill_tags(process: &Process, row: usize) -> io::Result<SkillTags> {
+    let types = process.read_bytes(row + ACTIVE_SKILL_TYPES, 16)?;
+    let count = u64_at(&types, 0) as usize;
+    let first = u64_at(&types, 8) as usize;
+    let mut tags = SkillTags::default();
+    if count == 0 {
+        return Ok(tags);
+    }
+    if count > 128 || !plausible_ptr(first) {
+        return Err(invalid("PoE1 ActiveSkills type list invalid"));
+    }
+    for entry in process.read_bytes(first, count * 16)?.chunks_exact(16) {
+        let tag = u64_at(entry, 0) as usize;
+        let name = read_name(process, read_ptr(process, tag)?)?;
+        tags.creates_entity |=
+            name.eq_ignore_ascii_case("CreatesMinion") || name.eq_ignore_ascii_case("SummonsTotem");
+        tags.warcry |= name.eq_ignore_ascii_case("Warcry");
+    }
+    Ok(tags)
 }
 
 /// Keep duplicate detection local to a preset: a duplicated Blood Rage
 /// must never suppress a distinct, unambiguous Molten Shell.
-fn record_match(
-    found: &mut BTreeMap<SkillId, (u32, bool)>,
-    ambiguous: &mut BTreeSet<SkillId>,
-    skill: SkillId,
+fn record_match<K: Clone + Ord>(
+    found: &mut BTreeMap<K, (u32, bool)>,
+    ambiguous: &mut BTreeSet<K>,
+    skill: K,
     observed: (u32, bool),
 ) {
-    if found.insert(skill, observed).is_some() {
+    if found.insert(skill.clone(), observed).is_some() {
         ambiguous.insert(skill);
     }
 }
 
 /// Small pure resolution function: matches and cooldowns are collected
 /// once; every requested preset receives its independent status.
-fn classify(
-    wanted: &BTreeSet<SkillId>,
-    found: &BTreeMap<SkillId, (u32, bool)>,
-    ambiguous: &BTreeSet<SkillId>,
+fn classify<K: Clone + Ord>(
+    wanted: &BTreeSet<K>,
+    found: &BTreeMap<K, (u32, bool)>,
+    ambiguous: &BTreeSet<K>,
     blocked: &HashSet<u32>,
-) -> BTreeMap<SkillId, SkillReadiness> {
+) -> BTreeMap<K, SkillReadiness> {
     wanted
         .iter()
         .map(|id| {
@@ -313,7 +596,7 @@ fn classify(
                 Some((game_id, false)) if blocked.contains(game_id) => SkillReadiness::NotUsable,
                 Some(_) => SkillReadiness::Usable,
             };
-            (*id, status)
+            (id.clone(), status)
         })
         .collect()
 }
@@ -372,6 +655,44 @@ fn u32_at(data: &[u8], offset: usize) -> u32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn available_skill_uses_distinguish_full_exhausted_and_invalid_cooldowns() {
+        assert_eq!(uses_remaining(3, 0), Some(3));
+        assert_eq!(uses_remaining(3, 1), Some(2));
+        assert_eq!(uses_remaining(3, 3), Some(0));
+        assert_eq!(uses_remaining(3, 4), None);
+        assert_eq!(uses_remaining(0, 0), None);
+        let skills = NamedSkills {
+            readiness: BTreeMap::new(),
+            uses: BTreeMap::from([
+                (
+                    "flamedash".into(),
+                    Some(StoredUses {
+                        maximum: 3,
+                        remaining: 0,
+                    }),
+                ),
+                (
+                    "rallyingcry".into(),
+                    Some(StoredUses {
+                        maximum: 1,
+                        remaining: 1,
+                    }),
+                ),
+                ("bloodrage".into(), None),
+            ]),
+        };
+        assert_eq!(skills.skills_with_stored_uses(), ["flamedash"]);
+        assert_eq!(skills.uses_remaining("FlameDash"), Some(0));
+    }
+
+    #[test]
+    fn deployment_sources_use_the_low_word_of_the_packed_actor_skill_id() {
+        let skill =
+            DeploymentSkill::new("SummonHarbingerOfBrutalityUber".into(), 0xf212_a397, None);
+        assert_eq!(skill.source, 0xa397);
+    }
 
     #[test]
     fn molten_shell_is_matched_exactly_not_vaal_variant() {
@@ -465,6 +786,9 @@ mod tests {
         assert!(SkillId::SpiritOffering.matches_internal_name("spirit_offering"));
         assert!(!SkillId::SpiritOffering.matches_internal_name("FleshOffering"));
         assert!(!SkillId::SpiritOffering.matches_internal_name("VaalSpiritOffering"));
+        assert!(SkillId::BoneOffering.matches_internal_name("BoneOffering"));
+        assert!(SkillId::BoneOffering.matches_internal_name("bone_offering"));
+        assert!(!SkillId::BoneOffering.matches_internal_name("SpiritOffering"));
     }
 
     #[test]

@@ -7,8 +7,8 @@ use std::time::{Duration, Instant};
 use crate::game_state::LiveVitals;
 use crate::input::KeyBinding;
 
-use super::buffs::EffectsSnapshot;
-use super::config::Poe1SkillsConfig;
+use super::buffs::{EffectsSnapshot, BONE_OFFERING_BUFF};
+use super::config::{Poe1SkillsConfig, BONE_OFFERING_PATH, SPIRIT_OFFERING_PATH};
 use super::nearby::NearbySnapshot;
 use super::skills::{SkillId, SkillReadiness};
 
@@ -73,20 +73,34 @@ pub fn configured_rules(config: &Poe1SkillsConfig) -> io::Result<Vec<SkillRule>>
             conditions,
         });
     }
-    let offering = &config.spirit_offering;
-    if offering.enabled {
-        rules.push(SkillRule {
-            id: SkillId::SpiritOffering,
-            key: offering.binding()?,
-            conditions: vec![
-                Condition::BuffAbsent(SPIRIT_OFFERING_BUFF),
-                Condition::NearbyCorpses {
-                    radius: offering.nearby_radius,
-                    minimum_count: offering.nearby_minimum_count,
-                },
-                Condition::SkillUsable,
-            ],
-        });
+    for (id, settings, path, buff) in [
+        (
+            SkillId::SpiritOffering,
+            &config.spirit_offering,
+            SPIRIT_OFFERING_PATH,
+            SPIRIT_OFFERING_BUFF,
+        ),
+        (
+            SkillId::BoneOffering,
+            &config.bone_offering,
+            BONE_OFFERING_PATH,
+            BONE_OFFERING_BUFF,
+        ),
+    ] {
+        if settings.enabled {
+            rules.push(SkillRule {
+                id,
+                key: settings.binding(path)?,
+                conditions: vec![
+                    Condition::BuffAbsent(buff),
+                    Condition::NearbyCorpses {
+                        radius: settings.nearby_radius,
+                        minimum_count: settings.nearby_minimum_count,
+                    },
+                    Condition::SkillUsable,
+                ],
+            });
+        }
     }
     let steel = &config.steelskin;
     if steel.enabled {
@@ -306,7 +320,7 @@ fn buff_present(effect: &super::buffs::Effect, name: &str) -> bool {
     effect.name == name
         && (matches!(
             name,
-            SPIRIT_OFFERING_BUFF | BLADEFALL_OF_TRARTHUS_BUFF | FOCUS_BUFF
+            SPIRIT_OFFERING_BUFF | BONE_OFFERING_BUFF | BLADEFALL_OF_TRARTHUS_BUFF | FOCUS_BUFF
         ) || !effect.time_left.is_finite()
             || effect.time_left >= 0.0)
 }
@@ -619,6 +633,7 @@ mod tests {
                         flask_slot: None,
                         buff_type: 2,
                         time_left: 1.0,
+                        counter: Default::default(),
                     });
                     assert!(!observations_allow(rule, state, &effects));
                     assert_eq!(
@@ -755,6 +770,7 @@ mod tests {
             flask_slot: None,
             buff_type: 0,
             time_left: 2.0,
+            counter: Default::default(),
         });
         assert_eq!(
             evaluate(&r, vitals(20), &state, None, Some(SkillReadiness::Usable)),
@@ -794,6 +810,7 @@ mod tests {
             flask_slot: None,
             buff_type: 0,
             time_left: 2.0,
+            counter: Default::default(),
         });
         assert!(!observations_allow(&r, vitals(50), &effects));
         assert!(observations_allow(&r, vitals(50), &empty()));
@@ -854,6 +871,7 @@ mod tests {
             flask_slot: None,
             buff_type: 0,
             time_left: 8.0,
+            counter: Default::default(),
         });
         assert_eq!(
             evaluate(
@@ -971,6 +989,7 @@ mod tests {
             flask_slot: None,
             buff_type: 2,
             time_left: 6.0,
+            counter: Default::default(),
         });
         assert!(!observations_allow(&rule, vitals(100), &effects));
         assert_eq!(
@@ -1023,6 +1042,52 @@ mod tests {
         guard.mark(rule.id, start + Duration::from_secs(1));
         assert!(!guard.ready(start + Duration::from_millis(1500)));
         assert!(guard.ready(start + Duration::from_secs(2)));
+    }
+
+    #[test]
+    fn bone_offering_requires_a_corpse_and_ready_skill_without_its_player_buff() {
+        let mut config = Poe1SkillsConfig::default();
+        assert!(!config.bone_offering.enabled);
+        config.bone_offering.enabled = true;
+        let rule = configured_rules(&config).unwrap().remove(0);
+        assert_eq!(rule.id, SkillId::BoneOffering);
+        let nearby = NearbySnapshot {
+            corpses: vec![crate::poe1::nearby::NearbyCorpse {
+                distance_squared: 100.0,
+            }],
+            ..NearbySnapshot::default()
+        };
+        let ready = Some(SkillReadiness::Usable);
+        let mut effects = empty();
+        assert_eq!(
+            evaluate(&rule, vitals(100), &effects, None, ready),
+            RuleDecision::NotEnoughNearbyCorpses
+        );
+        assert_eq!(
+            evaluate(&rule, vitals(100), &effects, Some(&nearby), ready),
+            RuleDecision::Eligible
+        );
+        assert_eq!(
+            evaluate(
+                &rule,
+                vitals(100),
+                &effects,
+                Some(&nearby),
+                Some(SkillReadiness::NotUsable)
+            ),
+            RuleDecision::SkillNotUsable
+        );
+        effects.effects.push(Effect {
+            name: BONE_OFFERING_BUFF.into(),
+            flask_slot: None,
+            buff_type: 2,
+            time_left: 5.0,
+            counter: Default::default(),
+        });
+        assert_eq!(
+            evaluate(&rule, vitals(100), &effects, Some(&nearby), ready),
+            RuleDecision::AlreadyActive
+        );
     }
 
     #[test]
@@ -1111,6 +1176,7 @@ mod tests {
                 flask_slot: None,
                 buff_type: 2,
                 time_left: 1.0,
+                counter: Default::default(),
             });
             for rule in [steel, molten] {
                 assert!(!observations_allow(rule, vitals(50), &effects));
@@ -1173,6 +1239,7 @@ mod tests {
                 flask_slot: None,
                 buff_type: 2,
                 time_left,
+                counter: Default::default(),
             });
             assert!(!observations_allow(&rule, state, &effects));
             assert_eq!(
@@ -1257,6 +1324,7 @@ mod tests {
             flask_slot: None,
             buff_type: 2,
             time_left: 3.0,
+            counter: Default::default(),
         });
         assert!(!observations_allow(&rule, state, &active));
         assert_eq!(
@@ -1313,6 +1381,7 @@ mod tests {
             flask_slot: None,
             buff_type: 2,
             time_left: 30.0,
+            counter: Default::default(),
         });
         assert!(preconditions_met(&rule, state));
         assert!(observations_allow(&rule, state, &effects));

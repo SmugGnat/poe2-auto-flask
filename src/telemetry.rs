@@ -79,6 +79,14 @@ impl Reader {
             },
         })
     }
+
+    pub fn inspect_rule(
+        &mut self,
+        branch: &crate::rules::Branch,
+        request: crate::rule_runtime::InspectionRequest,
+    ) -> io::Result<crate::rule_runtime::RuleInspection> {
+        crate::rule_runtime::inspect(self.game, &self.process, &mut self.session, branch, request)
+    }
 }
 
 fn display_shield(game: Game, pool: Option<VitalPool>) -> Option<Pool> {

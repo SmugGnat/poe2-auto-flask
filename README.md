@@ -14,8 +14,10 @@ required.
 - Automatic Life and Mana flasks with configurable thresholds in both games.
 - PoE1: five flask slots, 18 opt-in utility types, Writhing Jar, duplicate
   rotation, charge-cost checks and optional movement/proximity conditions.
-- PoE1: opt-in Bladefall of Trarthus, Blood Rage, Convocation, Focus, Immortal Call,
-  Molten Shell, Spirit Offering and Steelskin presets.
+- PoE1: opt-in Bladefall of Trarthus, Blood Rage, Bone Offering, Convocation,
+  Focus, Immortal Call, Molten Shell, Spirit Offering and Steelskin presets.
+- Profile-owned [custom rules](docs/CUSTOM_RULES.md) for PoE1 skill and flask
+  actions, with a read-only preview.
 - Profiles, validated settings editing, Save/Discard and manual TOML editing.
 - Sidebar connection/automation state, Life/Mana/Shield, area and PoE1 name.
 - Tray support; presentation work stops while hidden or minimized and
@@ -27,18 +29,21 @@ it; change the shortcut in **Settings → Enable / Disable Key**. Automation
 pauses when the game loses focus, in towns, while dead or when required game
 state cannot be validated. Hideouts are blocked unless enabled in Settings.
 
-## Version 1.0.4
+## Version 1.1.0
 
-- The PoE1 Skills page filters presets to those available on the current
-  character. **Show all** opens the full list, and hidden skills retain their
-  saved settings.
-- Focus is available as a PoE1 preset with Life and Shield thresholds.
-- Automated Convocation casts are at least three seconds apart and still
-  depend on the game's cooldown check.
-- Holding Ctrl pauses automation while pressing shortcuts such as the
-  Awakened PoE Trade price check. Use the automation toggle for longer
-  interactions with an overlay.
-- Fixed an intermittent Windows title bar overlapping the app header.
+- Build custom rules with condition groups and either a skill or a flask
+  slot as the action. Rules are opt-in and saved per profile.
+- Dry Run shows action readiness and which conditions pass, fail or are
+  unavailable. The result includes a copyable report.
+- Add conditions for buff stacks, skill uses, exerted attacks and owned
+  entities. Searchable pickers keep names seen during the current session.
+- Add the Bone Offering preset and support Right Click and Middle Click
+  bindings for skills.
+- Space automated Convocation casts at least three seconds apart while
+  respecting the game's cooldown.
+
+Custom rule input is available in PoE1. PoE2 supports editing and dry runs
+for available conditions.
 
 ## Download and run
 

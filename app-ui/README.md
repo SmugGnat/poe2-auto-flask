@@ -36,7 +36,8 @@ icon is used by the sidebar, tray, Windows executable and AppImage.
 
 - **Flasks:** Life/Mana recovery, PoE1 utility selection and Writhing Jar.
 - **Skills:** alphabetical PoE1 presets for Bladefall of Trarthus, Blood Rage,
-  Convocation, Focus, Immortal Call, Molten Shell, Spirit Offering and Steelskin.
+  Bone Offering, Convocation, Focus, Immortal Call, Molten Shell, Spirit Offering
+  and Steelskin.
 - **Profiles:** creation at the top, active selection and Rename / Duplicate /
   Reset / Delete menus. Reset confirms inline and restores backend defaults.
   The last profile for each game is protected.
@@ -79,19 +80,28 @@ Reset changes automation settings, preserving the profile's identity and
 global preferences.
 
 Numeric inputs filter invalid text and use the shared backend range checks
-when saved. Skill fields record letters, digits or function keys with optional
-Ctrl/Shift/Alt modifiers; numpad digits are normalized to digits. The app-wide
-automation key is a single letter, digit or F1–F12, defaulting to F11.
+when saved. Skill and custom rule keybind fields record letters, digits,
+F1–F12, Right Click or Middle Click with one optional Ctrl, Shift or Alt
+modifier. Numpad digits are normalized to digits. Click the field before
+recording a binding. Mouse actions require the pointer over the focused
+game window. The app-wide automation key is a single letter, digit or
+F1–F12, defaulting to F11.
 Changing that key or the active profile disables automation until a fresh
 press in the focused game.
 
 Nearby sliders cover **1–150 grid units**, default to **60**, and gently snap
 around 60 and 100. The hovered/dragged thumb grows and displays its value in a
-tooltip. Selectors remain inside the window, scroll up to eight visible rows,
-keep the current choice visible and support keyboard navigation. Only the
+tooltip. Selectors stay inside the window and show up to eight options, or
+seven results plus the search field in searchable pickers. They keep the
+current choice visible and support keyboard navigation. Only the
 hovered/navigated choice is highlighted; the selected choice has a check.
 Enabled flask/skill names use the relevant PoE colors. Animations are limited
 to brief opening and interaction transitions.
+
+Rules adds opt-in, profile-owned skill and flask actions with condition groups
+and a read-only dry run. Edit Rule uses the main panel and keeps drafts when
+you return to the list. See [Custom rules](../docs/CUSTOM_RULES.md) for
+conditions and per-game availability.
 
 ## Sidebar data
 
@@ -196,6 +206,7 @@ and follows the platform's appearance.
 | --- | --- |
 | `ui/main.slint` | Pages, shared controls, menus, tooltip state, tray |
 | `src/main.rs` | Editor drafts, callbacks, persistence, presentation lifecycle |
+| `src/rules_ui.rs` | Rule drafts, selection, validation and on-demand previews |
 | `src/backend_host.rs` | Automation worker lifetime, status bridge, telemetry formatting |
 | `src/desktop.rs` | Console attachment, instance event/mutex, Win32 repaint/stacking |
 | `build.rs` | Slint compilation, Windows icon and version resources |

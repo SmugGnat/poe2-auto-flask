@@ -47,6 +47,8 @@ pub struct SkillSections {
     pub molten_shell_expanded: bool,
     pub blood_rage_expanded: bool,
     pub spirit_offering_expanded: bool,
+    #[serde(skip_serializing_if = "is_true")]
+    pub bone_offering_expanded: bool,
     pub steelskin_expanded: bool,
     pub bladefall_of_trarthus_expanded: bool,
     pub convocation_expanded: bool,
@@ -61,6 +63,7 @@ impl Default for SkillSections {
             molten_shell_expanded: true,
             blood_rage_expanded: true,
             spirit_offering_expanded: true,
+            bone_offering_expanded: true,
             steelskin_expanded: true,
             bladefall_of_trarthus_expanded: true,
             convocation_expanded: true,
@@ -154,6 +157,11 @@ struct ProfileDocument {
     mana: FlaskConfig,
     #[serde(default, skip_serializing_if = "poe1_defaults")]
     poe1: Poe1Config,
+    #[serde(
+        default,
+        skip_serializing_if = "crate::rules::RuleSettings::is_default"
+    )]
+    custom_rules: crate::rules::RuleSettings,
 }
 
 fn poe1_defaults(config: &Poe1Config) -> bool {
@@ -185,6 +193,7 @@ impl ProfileDocument {
             health: config.health,
             mana: config.mana,
             poe1: config.poe1,
+            custom_rules: config.custom_rules,
         })
     }
 
@@ -201,6 +210,7 @@ impl ProfileDocument {
             health: self.health.clone(),
             mana: self.mana.clone(),
             poe1: self.poe1.clone(),
+            custom_rules: self.custom_rules.clone(),
         }
     }
 
@@ -495,9 +505,7 @@ impl ProfileStore {
             return Err(invalid("profile changed externally; reload before saving"));
         }
         edit.config
-            .poe1
-            .skills
-            .validate_toggle_key(self.settings.automation_key)?;
+            .validate_automation_key(self.settings.automation_key)?;
         self.save_profile(game, &edit.info.id, edit.config)
     }
 
@@ -566,9 +574,8 @@ impl ProfileStore {
         let new = read_profile(&self.root, id, Some(game))?;
         let path = self.root.join("settings.toml");
         self.reject_external_settings_change()?;
-        new.poe1
-            .skills
-            .validate_toggle_key(self.settings.automation_key)?;
+        new.config()
+            .validate_automation_key(self.settings.automation_key)?;
         let changed = self.settings.active_for(game) != id;
         let mut settings = self.settings.clone();
         settings.set_active(game, id);
@@ -594,7 +601,9 @@ impl ProfileStore {
 
     pub fn save_automation_key(&mut self, key: AutomationKey) -> io::Result<()> {
         let profile = read_profile(&self.root, &self.settings.active_poe1, Some(Game::Poe1))?;
-        profile.poe1.skills.validate_toggle_key(key)?;
+        profile.config().validate_automation_key(key)?;
+        let profile = read_profile(&self.root, &self.settings.active_poe2, Some(Game::Poe2))?;
+        profile.config().validate_automation_key(key)?;
         let mut settings = self.settings.clone();
         settings.automation_key = key;
         self.save_settings(settings)

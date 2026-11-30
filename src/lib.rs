@@ -9,6 +9,7 @@ pub mod game;
 pub mod input;
 pub mod launch;
 pub mod profiles;
+pub mod rules;
 pub mod runtime;
 
 #[cfg(windows)]
@@ -18,6 +19,8 @@ pub mod poe1;
 #[cfg(not(windows))]
 #[path = "poe1/shared.rs"]
 pub mod poe1;
+#[cfg(windows)]
+pub mod rule_runtime;
 #[cfg(windows)]
 pub mod telemetry;
 

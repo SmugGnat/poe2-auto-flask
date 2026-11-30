@@ -1,5 +1,7 @@
 //! Owned status values and bounded, nonblocking communication with the UI.
+use std::collections::BTreeMap;
 use std::sync::mpsc::{self, Receiver, SyncSender, TryRecvError, TrySendError};
+use std::sync::Arc;
 use std::time::Duration;
 
 use crate::config::{Config, ConfigManager};
@@ -34,6 +36,30 @@ pub struct BackendStatus {
     pub reason: String,
     pub config_error: Option<String>,
     pub applied: Option<AppliedSettings>,
+    pub seen_buffs: ObservedBuffs,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ObservedBuffs(Arc<BTreeMap<String, bool>>);
+
+impl ObservedBuffs {
+    pub fn include(&mut self, name: &str, stackable: bool) -> bool {
+        const LIMIT: usize = 1024;
+        match self.0.get(name) {
+            Some(&previous) if previous || !stackable => return false,
+            None if self.0.len() >= LIMIT => return false,
+            _ => {}
+        }
+        Arc::make_mut(&mut self.0).insert(name.to_owned(), stackable);
+        true
+    }
+
+    pub fn names(&self, stackable_only: bool) -> impl Iterator<Item = &str> {
+        self.0
+            .iter()
+            .filter(move |(_, stackable)| !stackable_only || **stackable)
+            .map(|(name, _)| name.as_str())
+    }
 }
 
 pub enum BackendCommand {
@@ -120,12 +146,29 @@ impl BackendControl {
                 Connection::Waiting | Connection::Exited | Connection::Failed
             ) {
                 state.process_id = None;
+                if !state.seen_buffs.0.is_empty() {
+                    state.seen_buffs = ObservedBuffs::default();
+                }
             }
         });
     }
 
     pub fn attached(&mut self, pid: u32) {
-        self.update(|state| state.process_id = Some(pid));
+        self.update(|state| {
+            if state.process_id != Some(pid) {
+                state.seen_buffs = ObservedBuffs::default();
+            }
+            state.process_id = Some(pid);
+        });
+    }
+
+    pub(crate) fn observe_buffs<'a>(&mut self, effects: impl Iterator<Item = (&'a str, bool)>) {
+        if self.is_supervised() {
+            for (name, stackable) in effects {
+                self.pending |= self.status.seen_buffs.include(name, stackable);
+            }
+            self.publish();
+        }
     }
 
     pub fn automation(&mut self, enabled: bool, focused: bool, reason: &str) {
@@ -221,6 +264,29 @@ impl BackendControl {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn observed_buff_catalog_retains_names_until_the_client_changes() {
+        let (mut control, events, _commands) = BackendControl::supervised();
+        control.attached(1);
+        control.observe_buffs([("onslaught", false), ("fortification", true)].into_iter());
+        let snapshot = events.try_iter().last().unwrap();
+        assert_eq!(
+            snapshot.seen_buffs.names(true).collect::<Vec<_>>(),
+            ["fortification"]
+        );
+        control.observe_buffs(std::iter::empty());
+        assert!(events.try_iter().next().is_none());
+        control.attached(2);
+        assert!(events
+            .try_iter()
+            .last()
+            .unwrap()
+            .seen_buffs
+            .names(false)
+            .next()
+            .is_none());
+    }
 
     #[test]
     fn full_status_channel_keeps_latest_state_and_shutdown_remains_available() {

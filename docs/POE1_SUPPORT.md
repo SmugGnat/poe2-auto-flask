@@ -169,6 +169,9 @@ Flask-key conflicts are warned on configuration/binding changes.
   Keybind; the game handles resource costs, including build-specific changes.
 - **Blood Rage:** minimum-Life threshold, absent-buff check and optional nearby
   enemies; nearby gating defaults on when the preset is configured.
+- **Bone Offering:** uses the configured key when the skill is usable, enough
+  corpse candidates are in range, and the Bone Offering buff is absent from
+  the player and their living, awake deployed minions.
 - **Convocation:** uses the configured key when the game reports the skill
   usable and at least three seconds have passed since the last automated cast.
   The usual automation safety checks apply. Enable and Keybind are configurable.
@@ -238,6 +241,8 @@ Bosses entering or leaving the diagnostic view are reported; a departure can
 also mean the boss moved outside range or beyond the 16-boss limit. Interrupted
 captures restart with full snapshots. Unavailable fields remain explicitly
 unavailable; raw flags and state values do not establish damageability.
+With Bone Offering enabled in the profile, debug output shows its readiness
+and whether the buff is visible on the player or their deployed minions.
 This extra work runs only in read-only debug mode. Automation retains its
 750 ms census cache.
 Normal diagnostics include vitals, area, chat, flasks,

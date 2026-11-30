@@ -1,4 +1,4 @@
-import { Palette, ScrollView, VerticalBox, HorizontalBox } from "std-widgets.slint";
+import { Palette, ScrollView, TextEdit, VerticalBox, HorizontalBox } from "std-widgets.slint";
 import "./fonts/Inter.ttf";
 
 export global StatusTooltipState {
@@ -12,18 +12,22 @@ export global PresentationState {
 }
 component StatusHint inherits TouchArea {
     in property <styled-text> detail;
+    in property <bool> show-hint: true;
+    public function dismiss() {
+        delay.stop();
+        StatusTooltipState.visible = false;
+    }
     private property <bool> presentation-active: PresentationState.active;
     changed presentation-active => {
-        if (!self.presentation-active) { delay.stop(); }
+        if (!self.presentation-active) { root.dismiss(); }
     }
     changed has-hover => {
-        delay.running = self.has-hover && PresentationState.active;
-        if (!self.has-hover) {
-            StatusTooltipState.visible = false;
-        }
+        if (!root.show-hint) { return; }
+        if (self.has-hover && PresentationState.active) { delay.start(); }
+        else { root.dismiss(); }
     }
     changed detail => {
-        if (self.has-hover) {
+        if (root.show-hint && self.has-hover) {
             StatusTooltipState.text = root.detail;
             StatusTooltipState.anchor-x = root.absolute-position.x;
             StatusTooltipState.anchor-y = root.absolute-position.y;
@@ -140,10 +144,14 @@ component FieldInput inherits Rectangle {
     in property <bool> numeric: false;
     in property <bool> decimal: false;
     in property <bool> enabled: true;
+    in property <bool> invalid: false;
+    callback text-edited(string);
+    callback submitted(string);
+    public function begin-edit() { input.focus(); }
     height: 31px;
     border-radius: 8px;
     border-width: 1px;
-    border-color: input.has-focus ? #48afe6 :
+    border-color: root.invalid ? #e0767e : input.has-focus ? #48afe6 :
         (field-hit.has-hover ? #505159 : #36373b);
     background: input.has-focus ? #202124 :
         (field-hit.has-hover ? #242528 : #202123);
@@ -180,8 +188,9 @@ component FieldInput inherits Rectangle {
                 if (root.numeric && !FieldInputState.valid-number-text(self.text, root.decimal)) {
                     self.undo();
                 }
+                root.text-edited(self.text);
             }
-            accepted => { self.clear-focus(); }
+            accepted => { self.clear-focus(); root.submitted(self.text); }
             font-family: "Inter Variable";
             font-size: 14px;
             horizontal-alignment: root.numeric ? center : left;
@@ -216,19 +225,21 @@ component KeybindField inherits Rectangle {
     in property <string> value;
     in property <string> accessibility-name;
     in property <bool> allow-modifier: true;
+    in property <bool> allow-mouse: true;
+    in property <bool> invalid: false;
     callback captured(string);
     width: max(54px, key-text.preferred-width + 20px);
     height: 29px;
     border-radius: 8px;
     border-width: 1px;
-    border-color: capture.has-focus ? #48afe6 : key-hit.has-hover ? #505159 : #36373b;
+    border-color: root.invalid ? #e0767e : capture.has-focus ? #48afe6 : key-hit.has-hover ? #505159 : #36373b;
     background: key-hit.has-hover || capture.has-focus ? #242528 : #202123;
     drop-shadow-blur: 3px;
     drop-shadow-offset-y: 1px;
     drop-shadow-color: #00000055;
 
     key-text := Text {
-        text: capture.has-focus ? "Press a key" : root.value;
+        text: capture.has-focus ? (root.allow-mouse ? "Key or click" : "Press a key") : root.value;
         font-size: 13px;
         color: #f0f0f2;
         horizontal-alignment: center;
@@ -255,6 +266,18 @@ component KeybindField inherits Rectangle {
             accessible-role: button;
             accessible-label: root.accessibility-name;
             clicked => { capture.focus(); }
+            pointer-event(event) => {
+                if (root.allow-mouse && capture.has-focus && event.kind == PointerEventKind.down
+                    && (event.button == PointerEventButton.right || event.button == PointerEventButton.middle)) {
+                    let button = event.button == PointerEventButton.right ? "Right Click" : "Middle Click";
+                    let binding = FieldInputState.format-binding(button, event.modifiers.shift,
+                        event.modifiers.control, event.modifiers.alt, event.modifiers.meta);
+                    if (binding != "") {
+                        root.captured(binding);
+                        capture.clear-focus();
+                    }
+                }
+            }
         }
     }
 }
@@ -276,6 +299,88 @@ component SkillKeyRow inherits Rectangle {
     }
 }
 
+component ActionButton inherits Rectangle {
+    in property <string> label;
+    in property <string> accessibility-name: root.label;
+    in property <bool> primary: false;
+    in property <bool> danger: false;
+    in property <bool> cross-icon: false;
+    in property <color> accent: transparent;
+    callback clicked();
+    height: 30px;
+    border-radius: 6px;
+    border-width: 1px;
+    border-color: danger ? #853941 : primary ? #2d87b8 : root.accent != transparent ? root.accent.with-alpha(0.35) : #414248;
+    background: root.accent != transparent ? root.accent.with-alpha(action-hit.pressed ? 0.24 : action-hit.has-hover ? 0.18 : 0.10) :
+        action-hit.pressed ? (danger ? #802f36 : #414653) :
+        action-hit.has-hover ? (danger ? #723038 : primary ? #287cac : #323439) :
+        danger ? #55272d : primary ? #21638e : #292a2d;
+    drop-shadow-blur: 3px;
+    drop-shadow-offset-y: 1px;
+    drop-shadow-color: #00000055;
+    if !root.cross-icon: Text { text: root.label; font-size: 12px;
+        font-weight: primary ? 600 : 500;
+        color: danger ? #ffd1d3 : primary ? #e8f6ff : root.accent != transparent ? root.accent : #cfd0d5;
+        horizontal-alignment: center; vertical-alignment: center; }
+    if root.cross-icon: Path {
+        width: 14px;
+        height: 14px;
+        commands: "M 2 2 L 12 12 M 12 2 L 2 12";
+        stroke: #ffafb3;
+        stroke-width: 1.8px;
+        stroke-line-cap: round;
+    }
+    action-focus := FocusScope { focus-on-tab-navigation: false; }
+    action-hit := TouchArea {
+        accessible-role: button;
+        accessible-label: root.accessibility-name;
+        clicked => {
+            action-focus.focus();
+            root.clicked();
+        }
+    }
+}
+component RuleRemoveButton inherits ActionButton {
+    width: 28px;
+    height: 28px;
+    danger: true;
+    cross-icon: true;
+}
+
+export global GameColors {
+    in property <[string]> rarities: ["Normal+", "Magic+", "Rare+", "Unique"];
+    in property <[color]> rarity-colors: [#c8c8c8, #8888ff, #ffff77, #af6025];
+    in property <color> red-gem: #e05030;
+    in property <color> green-gem: #70ff70;
+    in property <color> blue-gem: #7070ff;
+    in property <color> white-gem: #ffffff;
+    public pure function gem(index: int) -> color {
+        return index == 1 ? self.red-gem : index == 2 ? self.green-gem :
+            index == 3 ? self.blue-gem : index == 4 ? self.white-gem : #dddde0;
+    }
+}
+
+component StatusBadge inherits Rectangle {
+    in property <string> label;
+    in property <bool> muted;
+    in property <bool> positive;
+    width: badge-text.preferred-width + 16px;
+    height: 20px;
+    border-radius: 10px;
+    border-width: 1px;
+    border-color: muted ? #494952 : positive ? #35644b : #2c566f;
+    background: muted ? #33333a : positive ? #203a2d : #1e3441;
+    badge-text := Text {
+        text: root.label;
+        font-size: 11px;
+        color: root.muted ? #cac9d2 : root.positive ? #8ad6a9 : #9ad6f3;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+}
+
+export struct CatalogEntry { id: string, label: string, gem: int, observed: bool, seen: bool }
+
 // Compact, selected-item-aware popup. Placement is clamped inside the
 // application window rather than blindly forcing the popup upward.
 component SelectField inherits Rectangle {
@@ -284,6 +389,31 @@ component SelectField inherits Rectangle {
         if (!self.presentation-active) { selection.close(); }
     }
     in property <[string]> entries: [];
+    in property <[string]> entry-hints: [];
+    in property <length> min-popup-width;
+    in property <length> viewport-width: 780px;
+    in property <[CatalogEntry]> catalog-entries;
+    in property <bool> editable;
+    in property <bool> invalid: false;
+    in property <string> display-text;
+    in property <color> display-color: #dddde0;
+    in-out property <string> search-text;
+    private property <int> entry-count: root.editable ? root.catalog-entries.length : root.entries.length;
+    private property <length> search-height: root.editable ? 40px : 0px;
+    callback opening();
+    callback custom-selected(string);
+    pure function entry-hint(index: int) -> string {
+        return index >= 0 && index < root.entry-hints.length ? root.entry-hints[index] : "";
+    }
+    pure function entry-label(index: int) -> string {
+        return root.editable ? root.catalog-entries[index].label : root.entries[index];
+    }
+    function commit-custom() {
+        if (root.search-text != "") {
+            root.custom-selected(root.search-text);
+            selection.close();
+        }
+    }
     in property <[color]> entry-colors: [];
     in property <[bool]> enabled-entries: [];
     in property <bool> current-entry-enabled;
@@ -292,13 +422,25 @@ component SelectField inherits Rectangle {
     in property <int> current-index: 0;
     in property <length> viewport-height: 552px;
     private property <length> option-height: 31px;
-    private property <int> visible-rows: min(8, root.entries.length);
-    private property <length> popup-height: root.visible-rows * root.option-height + 8px;
+    private property <int> visible-rows: min(root.editable ? 7 : 8, root.entry-count);
+    private property <length> popup-height: root.visible-rows * root.option-height + 8px + root.search-height;
+    private property <length> popup-width:
+        max(root.width, min(root.min-popup-width, root.viewport-width - 16px));
     private property <length> popup-scroll: 0px;
     private property <length> preferred-popup-y: 0px;
+    private property <bool> opens-upward: false;
     private property <int> highlighted-index: 0;
+    changed entry-count => {
+        if (selection.is-open) {
+            root.highlighted-index = min(root.highlighted-index, max(0, root.entry-count - 1));
+            root.popup-scroll = root.popup-scroll.clamp((root.visible-rows - root.entry-count) * root.option-height, 0px);
+        }
+    }
     callback selected(int);
     pure function entry-color(index: int, fallback: color) -> color {
+        if (root.editable && index >= 0 && index < root.entry-count) {
+            return GameColors.gem(root.catalog-entries[index].gem);
+        }
         if (index >= 0 && index < root.enabled-entries.length &&
             (index == root.current-index ? root.current-entry-enabled : root.enabled-entries[index])) {
             return #46a239;
@@ -306,19 +448,26 @@ component SelectField inherits Rectangle {
         return index >= 0 && index < root.entry-colors.length ? root.entry-colors[index] : fallback;
     }
     function open-popup() {
-        if (root.entries.length > 0) {
-            root.highlighted-index = max(0, min(root.current-index, root.entries.length - 1));
+        if (root.editable || root.entry-count > 0) {
+            root.search-text = "";
+            root.opening();
+            root.highlighted-index = max(0, min(root.current-index, root.entry-count - 1));
             // Keep the current selection in view, preferably aligned with
             // the input field. Near an edge, shift the popup, not the window.
-            let first = max(0, min(root.entries.length - root.visible-rows,
+            let first = max(0, min(root.entry-count - root.visible-rows,
                 root.highlighted-index - root.visible-rows / 2));
             root.popup-scroll = -first * root.option-height;
-            root.preferred-popup-y = -(root.highlighted-index - first) * root.option-height - 4px;
+            root.preferred-popup-y = root.editable ? root.height + 4px :
+                -(root.highlighted-index - first) * root.option-height - 4px;
+            // Keep the opening side while live results and search resize the list.
+            root.opens-upward = root.editable
+                && root.absolute-position.y + root.height + root.popup-height + 12px > root.viewport-height
+                && root.absolute-position.y - root.popup-height - 4px >= 8px;
             selection.show();
         }
     }
     function move-highlight(index: int) {
-        root.highlighted-index = max(0, min(index, root.entries.length - 1));
+        root.highlighted-index = max(0, min(index, root.entry-count - 1));
         let top = root.highlighted-index * root.option-height;
         let bottom = top + root.option-height;
         let visible-height = root.visible-rows * root.option-height;
@@ -327,7 +476,7 @@ component SelectField inherits Rectangle {
     height: 31px;
     border-radius: 9px;
     border-width: 1px;
-    border-color: select-hit.has-hover ? #4a4b51 : #35363a;
+    border-color: root.invalid ? #e0767e : select-hit.has-hover ? #4a4b51 : #35363a;
     background: selection.is-open ? #343539 :
         select-hit.has-hover ? #303135 : #29292b;
     drop-shadow-blur: 3px;
@@ -337,9 +486,10 @@ component SelectField inherits Rectangle {
     Text {
         x: 9px;
         width: parent.width - 31px;
-        text: (root.current-index >= 0 && root.current-index < root.entries.length)
-            ? root.entries[root.current-index] : "";
-        color: root.entry-color(root.current-index, #dddde0);
+        text: root.editable ? root.display-text :
+            ((root.current-index >= 0 && root.current-index < root.entry-count)
+                ? root.entry-label(root.current-index) : "");
+        color: root.editable ? root.display-color : root.entry-color(root.current-index, #dddde0);
         font-size: 13px;
         font-weight: root.label-weight;
         overflow: elide;
@@ -355,13 +505,13 @@ component SelectField inherits Rectangle {
         stroke-line-join: round;
     }
     select-focus := FocusScope {
-        enabled: root.entries.length > 0;
+        enabled: root.editable || root.entry-count > 0;
         focus-on-tab-navigation: true;
         key-pressed(event) => {
             if (event.text == Key.Space || event.text == Key.Return) {
                 root.open-popup();
                 accept
-            } else if (event.text == Key.DownArrow && root.current-index + 1 < root.entries.length) {
+            } else if (event.text == Key.DownArrow && root.current-index + 1 < root.entry-count) {
                 root.selected(root.current-index + 1);
                 accept
             } else if (event.text == Key.UpArrow && root.current-index > 0) {
@@ -376,26 +526,39 @@ component SelectField inherits Rectangle {
             accessible-label: root.accessibility-name;
             clicked => {
                 select-focus.focus();
-                if (root.entries.length > 0) { root.open-popup(); }
+                root.open-popup();
             }
         }
     }
+    if root.entry-hints.length > 0 && !selection.is-open: Rectangle {
+        Tooltip { text: @markdown("\{root.entry-hint(root.current-index)}"); }
+    }
     selection := PopupWindow {
-        x: 0px;
+        x: root.popup-width > root.width
+            ? max(8px - root.absolute-position.x, min(0px, root.viewport-width - root.absolute-position.x - root.popup-width - 8px))
+            : 0px;
         // Selection and wheel movement scroll the list inside this frame.
-        y: max(8px - root.absolute-position.y, min(root.preferred-popup-y,
-            root.viewport-height - root.absolute-position.y - root.popup-height - 8px));
-        width: root.width;
-        height: root.popup-height;
+        y: max(8px - root.absolute-position.y,
+            min(root.opens-upward ? -root.popup-height - 4px : root.preferred-popup-y,
+                root.viewport-height - root.absolute-position.y - root.popup-height - 8px));
+        width: root.popup-width;
+        preferred-height: root.popup-height;
+        min-height: root.popup-height;
+        max-height: root.popup-height;
         close-policy: close-on-click-outside;
         forward-focus: popup-focus;
         popup-focus := FocusScope {
             key-pressed(event) => {
-                if (event.text == Key.UpArrow || event.text == Key.DownArrow) {
+                if (event.text == Key.Escape) {
+                    selection.close();
+                    accept
+                } else if (root.editable) {
+                    reject
+                } else if (event.text == Key.UpArrow || event.text == Key.DownArrow) {
                     root.move-highlight(root.highlighted-index + (event.text == Key.UpArrow ? -1 : 1));
                     accept
                 } else if (event.text == Key.Home || event.text == Key.End) {
-                    root.move-highlight(event.text == Key.Home ? 0 : root.entries.length - 1);
+                    root.move-highlight(event.text == Key.Home ? 0 : root.entry-count - 1);
                     accept
                 } else if (event.text == Key.Return || event.text == Key.Space) {
                     root.selected(root.highlighted-index);
@@ -411,17 +574,46 @@ component SelectField inherits Rectangle {
                 border-width: 1px;
                 border-color: #45464b;
                 clip: true;
-                menu-scroll := ScrollView {
-                    content-y <=> root.popup-scroll;
+                if root.editable: HorizontalLayout {
                     x: 4px; y: 4px;
                     width: parent.width - 8px;
-                    height: parent.height - 8px;
-                    content-height: root.entries.length * root.option-height;
+                    height: root.search-height - 5px;
+                    spacing: 5px;
+                    catalog-input := FieldInput {
+                        horizontal-stretch: 1;
+                        text <=> root.search-text;
+                        placeholder-text: "Search or Type ID";
+                        accessibility-name: "Search or Type ID";
+                        text-edited => { root.popup-scroll = 0px; }
+                        submitted => { root.commit-custom(); }
+                    }
+                    Timer {
+                        interval: 1ms;
+                        running: true;
+                        triggered => {
+                            self.running = false;
+                            catalog-input.begin-edit();
+                        }
+                    }
+                    ActionButton {
+                        width: 67px;
+                        label: "Use ID";
+                        clicked => { root.commit-custom(); }
+                    }
+                }
+                menu-scroll := ScrollView {
+                    content-y <=> root.popup-scroll;
+                    x: 4px; y: 4px + root.search-height;
+                    width: parent.width - 8px;
+                    height: parent.height - 8px - root.search-height;
+                    content-width: self.visible-width;
+                    content-height: root.entry-count * root.option-height;
                     vertical-scrollbar-policy: always-off;
                     horizontal-scrollbar-policy: always-off;
                     VerticalLayout {
+                        width: menu-scroll.visible-width;
                         spacing: 0px;
-                        for item[index] in root.entries: Rectangle {
+                        for index in root.entry-count: Rectangle {
                             height: root.option-height;
                             border-radius: 6px;
                             background: option-hit.has-hover ? #3a3b40 : transparent;
@@ -431,7 +623,7 @@ component SelectField inherits Rectangle {
                                 spacing: 6px;
                                 cross-axis-alignment: center;
                                 Text {
-                                    text: item;
+                                    text: root.entry-label(index);
                                     font-size: 13px;
                                     font-weight: root.label-weight;
                                     color: root.entry-color(index, #d1d1d6);
@@ -439,7 +631,11 @@ component SelectField inherits Rectangle {
                                     overflow: elide;
                                 }
                                 Rectangle { horizontal-stretch: 1; background: transparent; }
-                                if root.current-index == index: Path {
+                                if root.editable && root.catalog-entries[index].id != "": StatusBadge {
+                                    label: root.catalog-entries[index].observed ? "Active" : root.catalog-entries[index].seen ? "Seen" : "Known";
+                                    muted: !root.catalog-entries[index].observed;
+                                }
+                                if !root.editable && root.current-index == index: Path {
                                     width: 12px; height: 10px;
                                     commands: "M 1 5 L 4 8 L 11 1";
                                     stroke: #78c4ee;
@@ -448,9 +644,13 @@ component SelectField inherits Rectangle {
                                     stroke-line-join: round;
                                 }
                             }
+                            if root.entry-hints.length > 0: Rectangle {
+                                Tooltip { text: @markdown("\{root.entry-hint(index)}"); }
+                            }
                             option-hit := TouchArea {
                                 accessible-role: button;
-                                accessible-label: item;
+                                accessible-label: root.entry-label(index);
+                                accessible-description: root.entry-hint(index);
                                 clicked => {
                                     // Notify the Rust model while the row/callback
                                     // still exists, *then* dismiss the popup.
@@ -467,8 +667,13 @@ component SelectField inherits Rectangle {
         }
     }
 }
+component RaritySelect inherits SelectField {
+    entries: GameColors.rarities;
+    entry-colors: GameColors.rarity-colors;
+}
 component ToggleRow inherits Rectangle {
     in property <string> label;
+    in property <string> accessibility-name;
     in-out property <bool> checked: false;
     in property <bool> strong-label: false;
     in property <color> enabled-color: #ececf0;
@@ -495,7 +700,7 @@ component ToggleRow inherits Rectangle {
         Rectangle { horizontal-stretch: 1; background: transparent; }
         SwitchControl {
             checked <=> root.checked;
-            accessibility-name: root.collapsible ? root.label + " enabled" : "";
+            accessibility-name: root.collapsible ? root.label + " enabled" : root.accessibility-name;
             toggled => { root.toggled(); }
         }
     }
@@ -751,12 +956,10 @@ component ChoiceRow inherits Rectangle {
         Text { text: root.label; color: #bfc0c6; font-size: 13px;
             vertical-alignment: center; }
         Rectangle { horizontal-stretch: 1; background: transparent; }
-        SelectField {
+        RaritySelect {
             width: 108px; height: 29px;
             viewport-height: root.viewport-height;
             accessibility-name: "Rarity selector";
-            entries: ["Normal+", "Magic+", "Rare+", "Unique"];
-            entry-colors: [#c8c8c8, #8888ff, #ffff77, #af6025];
             current-index: root.index;
             selected(index) => { root.index = index; }
         }
@@ -805,6 +1008,7 @@ component SideLink inherits Rectangle {
 component ChromeAction inherits Rectangle {
     in property <bool> danger: false;
     in property <bool> back: false;
+    in property <string> accessibility-name: root.back ? "Back" : root.danger ? "Close" : "Minimize";
     callback pressed();
     width: 27px;
     height: 27px;
@@ -818,40 +1022,17 @@ component ChromeAction inherits Rectangle {
         stroke-width: 1.6px;
         stroke-line-cap: round;
     }
-    close-hit := TouchArea { clicked => { root.pressed(); } }
-}
-component ActionButton inherits Rectangle {
-    in property <string> label;
-    in property <bool> primary: false;
-    in property <bool> danger: false;
-    callback clicked();
-    height: 30px;
-    border-radius: 6px;
-    border-width: 1px;
-    border-color: danger ? #853941 : primary ? #2d87b8 : #414248;
-    background: action-hit.pressed ? (danger ? #802f36 : #414653) :
-        action-hit.has-hover ? (danger ? #723038 : primary ? #287cac : #323439) :
-        danger ? #55272d : primary ? #21638e : #292a2d;
-    drop-shadow-blur: 3px;
-    drop-shadow-offset-y: 1px;
-    drop-shadow-color: #00000055;
-    Text { text: root.label; font-size: 12px;
-        font-weight: primary ? 600 : 500;
-        color: danger ? #ffd1d3 : primary ? #e8f6ff : #cfd0d5;
-        horizontal-alignment: center; vertical-alignment: center; }
-    action-focus := FocusScope { focus-on-tab-navigation: false; }
-    action-hit := TouchArea {
+    close-hit := TouchArea {
         accessible-role: button;
-        accessible-label: root.label;
-        clicked => {
-            action-focus.focus();
-            root.clicked();
-        }
+        accessible-label: root.accessibility-name;
+        clicked => { root.pressed(); }
     }
 }
 // Compact contextual actions, shared by the profile menu and new-profile row.
 component TinyAction inherits Rectangle {
     in property <bool> add: false;
+    in property <bool> edit: false;
+    in property <string> tooltip;
     in property <string> accessibility-name;
     callback clicked();
     width: 29px;
@@ -864,7 +1045,13 @@ component TinyAction inherits Rectangle {
         stroke: #c6c6ce; stroke-width: 1.5px;
         stroke-line-cap: round;
     }
-    if !root.add: Rectangle {
+    if root.edit: Image {
+        width: 18px;
+        height: 18px;
+        source: @image-url("icons/rename.svg");
+        colorize: hit.has-hover ? #ececf0 : #b4b4bd;
+    }
+    if !root.add && !root.edit: Rectangle {
         background: transparent;
         Rectangle {
             x: 7px; y: 13px;
@@ -883,10 +1070,13 @@ component TinyAction inherits Rectangle {
         }
     }
     focus := FocusScope { focus-on-tab-navigation: false; }
-    hit := TouchArea {
+    hit := StatusHint {
+        detail: @markdown("\{root.tooltip}");
+        show-hint: root.tooltip != "";
         accessible-role: button;
         accessible-label: root.accessibility-name;
         clicked => {
+            if (root.tooltip != "") { self.dismiss(); }
             focus.focus();
             root.clicked();
         }
@@ -929,16 +1119,138 @@ component MenuOption inherits Rectangle {
     }
 }
 
+component OfferingCard inherits SectionCard {
+    in property <string> label;
+    in-out property <bool> enabled;
+    in-out property <bool> expanded;
+    callback toggled(bool);
+    in-out property <string> key;
+    in-out property <string> count;
+    in-out property <float> radius;
+
+    ToggleRow {
+        label: root.label; strong-label: true; enabled-color: GameColors.blue-gem;
+        checked <=> root.enabled;
+        collapsible: true; expanded <=> root.expanded;
+        toggled => {
+            if (root.enabled) { root.expanded = true; }
+            root.toggled(root.enabled);
+        }
+    }
+    if root.enabled && root.expanded: VerticalLayout {
+        spacing: 0px;
+        Separator {}
+        SkillKeyRow { skill-name: root.label; value <=> root.key; }
+        Separator {}
+        NumberRow { label: "Corpses"; indent: 12px; value <=> root.count; unit: ""; }
+        Separator { indent: 12px; }
+        RadiusRow { value <=> root.radius; }
+    }
+}
+
 export struct DetectedSkills {
     known: bool,
     bladefall: bool,
     blood-rage: bool,
+    bone-offering: bool,
     convocation: bool,
     focus: bool,
     immortal-call: bool,
     molten-shell: bool,
     spirit-offering: bool,
     steelskin: bool,
+}
+
+export global RuleCatalog {
+    pure callback filter([CatalogEntry], string) -> [CatalogEntry];
+}
+component CatalogField inherits SelectField {
+    in property <string> display-label;
+    in property <string> placeholder;
+    in property <int> gem;
+    in property <[CatalogEntry]> catalog;
+    private property <string> search;
+    private property <[CatalogEntry]> matches: RuleCatalog.filter(root.catalog, root.search);
+    callback refresh-entries();
+    callback chosen(string);
+    editable: true;
+    min-popup-width: 320px;
+    display-text: root.display-label == "" ? root.placeholder : root.display-label;
+    display-color: root.display-label == "" ? #8e9097 : GameColors.gem(root.gem);
+    search-text <=> root.search;
+    catalog-entries: root.matches;
+    current-index: -1;
+    opening => { root.refresh-entries(); }
+    selected(index) => {
+        if (index >= 0 && index < root.matches.length) { root.chosen(root.matches[index].id); }
+    }
+    custom-selected(value) => { root.chosen(value); }
+}
+
+export struct RuleRow { name: string, enabled: bool }
+export struct RuleCondition { label: string, gem: int }
+export struct RuleGroup { conditions: [RuleCondition], mode: int }
+export struct DryRunRow { label: string, observed: string, result: string, state: int }
+export struct DryRunGroup { label: string, result: string, state: int, rows: [DryRunRow] }
+component DryRunStatus inherits Text {
+    in property <int> state;
+    color: root.state == 1 ? #8ad6a9 : root.state == 2 ? #f299a1 : #e7bc83;
+    font-size: 12px;
+    font-weight: 600;
+}
+component DryRunBadge inherits Rectangle {
+    in property <int> state;
+    width: 40px;
+    height: 20px;
+    border-radius: 10px;
+    border-width: 1px;
+    border-color: root.state == 1 ? #35644b : root.state == 2 ? #79454d : #725638;
+    background: root.state == 1 ? #203a2d : root.state == 2 ? #4b282e : #453624;
+    DryRunStatus {
+        state: root.state;
+        text: root.state == 1 ? "Pass" : root.state == 2 ? "Fail" : "N/A";
+        font-size: 11px;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+}
+export struct RulePanel {
+    rule-index: int,
+    flask-slot: int,
+    focus-name: bool,
+    blocks: [string],
+    block-index: int,
+    group-mode: int,
+    groups: [RuleGroup],
+    group-index: int,
+    condition-index: int,
+    kinds: [string],
+    kind: int,
+    modes: [string],
+    mode: int,
+    wide-mode: bool,
+    comparison: int,
+    boolean-field: bool,
+    positive-label: string,
+    negative-label: string,
+    area-type: bool,
+    area-index: int,
+    id-kind: int,
+    is-owned-entity: bool,
+    buff-stacks: bool,
+    is-exerted: bool,
+    uses-remaining: bool,
+    source-skill-label: string,
+    source-skill-gem: int,
+    is-nearby: bool,
+    is-enemies: bool,
+    rarity: int,
+    suffix: string,
+    selected-label: string,
+    selected-gem: int,
+    skill-label: string,
+    skill-gem: int,
+    key: string,
 }
 
 export component AppWindow inherits Window {
@@ -964,12 +1276,90 @@ export component AppWindow inherits Window {
         PresentationState.active = root.presentation-active;
         if (!root.presentation-active) {
             StatusTooltipState.visible = false;
+            root.dry-run-open = false;
             app-menu.close();
             profile-menu.close();
+            rule-menu.close();
+            rule-error-scroll.stop();
         }
     }
     in-out property <int> game-index: 0;
     in-out property <int> page: 0;
+    in property <RulePanel> rule-panel;
+    in property <[RuleRow]> rule-rows;
+    in-out property <bool> rule-profile-enabled;
+    in-out property <string> rule-name;
+    in-out property <bool> rule-enabled;
+    private property <bool> editing-rule:
+        root.page == 4 && root.rule-panel.rule-index >= 0 && root.rule-panel.rule-index < root.rule-rows.length;
+    changed editing-rule => {
+        StatusTooltipState.visible = false;
+        if (!root.editing-rule) { root.dry-run-open = false; }
+        if (root.page == 4) { page-scroll.content-y = 0px; }
+    }
+    in-out property <string> rule-value;
+    in-out property <string> rule-target-id;
+    in-out property <string> rule-radius;
+    in-out property <string> rule-interval;
+    in property <[CatalogEntry]> rule-buffs;
+    in property <[CatalogEntry]> rule-stackable-buffs;
+    in property <[CatalogEntry]> rule-entity-buffs;
+    in property <[CatalogEntry]> rule-entity-skills;
+    in property <[CatalogEntry]> rule-buff-skills;
+    in property <[CatalogEntry]> rule-skills;
+    in property <[CatalogEntry]> rule-warcries;
+    in property <[CatalogEntry]> rule-stored-use-skills;
+    in property <[string]> rule-flask-slots;
+    in-out property <bool> dry-run-open;
+    in property <string> dry-run-summary;
+    in property <int> dry-run-state;
+    in property <string> dry-run-action;
+    in property <string> dry-run-diagnostics;
+    in property <string> dry-run-report;
+    in property <[DryRunGroup]> dry-run-groups;
+    in property <string> rule-feedback;
+    in property <string> rule-error-message;
+    out property <string> displayed-error:
+        root.page == 4 && root.rule-error-message != "" ? "Error · " + root.rule-error-message :
+        root.page == 1 && root.preset-key-error != "" ? "Error · " + root.preset-key-error :
+        root.error-line;
+    in property <string> preset-key-error;
+    in property <string> rule-error-field;
+    private property <int> rule-condition-error-revision;
+    callback reveal-rule-error();
+    reveal-rule-error => { rule-error-scroll.start(); }
+    rule-error-scroll := Timer {
+        interval: 1ms;
+        triggered => {
+            self.stop();
+            if (root.editing-rule && root.presentation-active) {
+                if (root.rule-error-field == "name") {
+                    page-scroll.content-y = 0px;
+                } else if (root.rule-error-field == "skill" || root.rule-error-field == "flask" || root.rule-error-field == "key" || root.rule-error-field == "interval") {
+                    page-scroll.content-y = min(0px, page-scroll.visible-height - page-scroll.content-height);
+                } else if (root.rule-error-field != "") {
+                    root.rule-condition-error-revision += 1;
+                }
+            }
+        }
+    }
+    function reveal-rule-condition(y: length, height: length) {
+        let relative = y - page-scroll.absolute-position.y;
+        if (relative < 0px || relative + height > page-scroll.visible-height) {
+            page-scroll.content-y = clamp(page-scroll.content-y - relative + 12px,
+                min(0px, page-scroll.visible-height - page-scroll.content-height), 0px);
+        }
+    }
+    in property <string> rule-capability;
+    callback rule-edit(string, string);
+    callback rule-select(string, int);
+    callback rule-target(string, int);
+    callback rule-condition(int, int);
+    callback rule-group(string, int, int);
+    callback rule-command(string);
+    private property <int> rule-action-index;
+    private property <length> rule-menu-x;
+    private property <length> rule-menu-y;
     in-out property <int> previous-page: 0;
     in-out property <[string]> profile-names: [];
     in-out property <int> profile-index: 0;
@@ -1082,11 +1472,16 @@ export component AppWindow inherits Window {
     in-out property <string> offering-key: "E";
     in-out property <float> offering-radius: 60;
     in-out property <string> offering-count: "1";
+    in-out property <bool> bone-offering-enabled: false;
+    in-out property <string> bone-offering-key: "E";
+    in-out property <float> bone-offering-radius: 60;
+    in-out property <string> bone-offering-count: "1";
 
     // Presentation only: folding a skill must never change its saved rule.
     in-out property <bool> molten-expanded: true;
     in-out property <bool> blood-expanded: true;
     in-out property <bool> offering-expanded: true;
+    in-out property <bool> bone-offering-expanded: true;
     in-out property <bool> steel-expanded: true;
     in-out property <bool> bladefall-expanded: true;
     in-out property <bool> convocation-expanded: true;
@@ -1096,6 +1491,7 @@ export component AppWindow inherits Window {
     changed molten-expanded => { root.save-skill-sections(); }
     changed blood-expanded => { root.save-skill-sections(); }
     changed offering-expanded => { root.save-skill-sections(); }
+    changed bone-offering-expanded => { root.save-skill-sections(); }
     changed steel-expanded => { root.save-skill-sections(); }
     changed bladefall-expanded => { root.save-skill-sections(); }
     changed convocation-expanded => { root.save-skill-sections(); }
@@ -1103,6 +1499,7 @@ export component AppWindow inherits Window {
     changed immortal-expanded => { root.save-skill-sections(); }
 
     callback profile-draft-changed();
+    callback preset-toggled(string, bool);
     changed hideout => { root.profile-draft-changed(); }
     changed life-enabled => { root.profile-draft-changed(); }
     changed life-threshold => { root.profile-draft-changed(); }
@@ -1149,6 +1546,10 @@ export component AppWindow inherits Window {
     changed offering-key => { root.profile-draft-changed(); }
     changed offering-radius => { root.profile-draft-changed(); }
     changed offering-count => { root.profile-draft-changed(); }
+    changed bone-offering-enabled => { root.profile-draft-changed(); }
+    changed bone-offering-key => { root.profile-draft-changed(); }
+    changed bone-offering-radius => { root.profile-draft-changed(); }
+    changed bone-offering-count => { root.profile-draft-changed(); }
 
     callback change-profile(int);
     callback change-utility(int);
@@ -1230,6 +1631,36 @@ export component AppWindow inherits Window {
                         root.profile-delete-open = true;
                         profile-menu.close();
                     }
+                }
+            }
+        }
+    }
+
+    rule-menu := PopupWindow {
+        x: root.rule-menu-x;
+        y: root.rule-menu-y;
+        width: 177px;
+        height: 122px;
+        close-policy: close-on-click-outside;
+        MenuReveal {
+            border-radius: 9px;
+            border-width: 1px;
+            border-color: #48484d;
+            background: #28282b;
+            VerticalBox {
+                padding: 5px;
+                spacing: 2px;
+                MenuOption {
+                    label: "Rename"; icon: @image-url("icons/rename.svg");
+                    selected => { rule-menu.close(); root.rule-target("rename", root.rule-action-index); }
+                }
+                MenuOption {
+                    label: "Duplicate"; icon: @image-url("icons/duplicate.svg");
+                    selected => { rule-menu.close(); root.rule-target("duplicate", root.rule-action-index); }
+                }
+                MenuOption {
+                    label: "Delete"; danger: true; icon: @image-url("icons/delete.svg");
+                    selected => { rule-menu.close(); root.rule-target("delete", root.rule-action-index); }
                 }
             }
         }
@@ -1348,6 +1779,15 @@ export component AppWindow inherits Window {
                     pressed => { root.page = 1; }
                 }
                 SideLink {
+                    label: "Rules";
+                    icon: @image-url("icons/rules.svg");
+                    active: root.page == 4;
+                    pressed => {
+                        root.rule-command("back");
+                        root.page = 4;
+                    }
+                }
+                SideLink {
                     label: "Profiles";
                     icon: @image-url("icons/profiles.svg");
                     active: root.page == 2;
@@ -1448,9 +1888,13 @@ export component AppWindow inherits Window {
                         padding-left: 17px;
                         padding-right: 12px;
                         spacing: 7px;
-                        if root.page == 3: ChromeAction {
+                        if root.page == 3 || root.editing-rule: ChromeAction {
                             back: true;
-                            pressed => { root.page = root.previous-page; }
+                            accessibility-name: root.editing-rule ? "Back to Rules" : "Back";
+                            pressed => {
+                                if (root.editing-rule) { root.rule-command("back"); }
+                                else { root.page = root.previous-page; }
+                            }
                         }
                         WindowMoveArea {
                             Rectangle {
@@ -1463,7 +1907,8 @@ export component AppWindow inherits Window {
                                         height: 24px;
                                         text: root.page == 0 ? "Flasks" :
                                             root.page == 1 ? "Skills" :
-                                            root.page == 2 ? "Profiles" : "Settings";
+                                            root.page == 2 ? "Profiles" :
+                                            root.page == 4 ? (root.editing-rule ? "Edit Rule" : "Rules") : "Settings";
                                         color: #d4d5d9;
                                         font-size: 15px;
                                         font-weight: 650;
@@ -1496,17 +1941,22 @@ export component AppWindow inherits Window {
                         background: #36373b;
                     }
                 }
-                if root.error-line != "": Rectangle {
-                    height: 36px;
+                if root.displayed-error != "": Rectangle {
+                    min-height: 36px;
+                    vertical-stretch: 0;
                     background: #33272a;
-                    Text {
-                        x: 14px;
-                        width: parent.width - 28px;
-                        text: root.error-line;
-                        color: #f4b3b8;
-                        font-size: 12px;
-                        overflow: elide;
-                        vertical-alignment: center;
+                    VerticalLayout {
+                        padding-left: 14px;
+                        padding-right: 14px;
+                        padding-top: 10px;
+                        padding-bottom: 10px;
+                        Text {
+                            text: root.displayed-error;
+                            color: #f4b3b8;
+                            font-size: 12px;
+                            wrap: word-wrap;
+                            vertical-alignment: center;
+                        }
                     }
                 }
                 if root.choose-game-open: HorizontalBox {
@@ -1592,7 +2042,7 @@ export component AppWindow inherits Window {
                     vertical-stretch: 1;
                     background: #1f2021;
                     clip: true;
-                    ScrollView {
+                    page-scroll := ScrollView {
                         vertical-scrollbar-policy: as-needed;
                         horizontal-scrollbar-policy: always-off;
                     VerticalBox {
@@ -1603,6 +2053,446 @@ export component AppWindow inherits Window {
                         padding-bottom: 16px;
                         spacing: 12px;
 
+if root.page == 4 && !root.editing-rule: VerticalBox {
+    horizontal-stretch: 1;
+    spacing: 9px;
+    SectionCard {
+        vertical-inset: 5px;
+        HorizontalLayout {
+            height: 35px;
+            spacing: 10px;
+            cross-axis-alignment: center;
+            SwitchControl {
+                checked <=> root.rule-profile-enabled;
+                accessibility-name: "Enable Custom Rules";
+                toggled => { root.rule-edit("master", ""); }
+            }
+            Text {
+                text: "Custom Rules";
+                font-size: 14px;
+                font-weight: 600;
+                color: #ececf0;
+                vertical-alignment: center;
+            }
+            Rectangle { horizontal-stretch: 1; }
+            TinyAction {
+                add: true;
+                accessibility-name: "New Rule";
+                tooltip: "New Rule";
+                clicked => { root.rule-command("new-rule"); }
+            }
+        }
+    }
+    for row[index] in root.rule-rows: SectionCard {
+        vertical-inset: 5px;
+        HorizontalLayout {
+            height: 35px;
+            spacing: 10px;
+            cross-axis-alignment: center;
+            SwitchControl {
+                checked: row.enabled;
+                accessibility-name: "Enable " + row.name;
+                toggled => { root.rule-target("toggle", index); }
+            }
+            Text {
+                horizontal-stretch: 1;
+                text: row.name;
+                color: #ececf0;
+                font-size: 14px;
+                font-weight: 600;
+                vertical-alignment: center;
+                overflow: elide;
+            }
+            if row.enabled: StatusBadge {
+                label: "Enabled";
+                positive: true;
+                muted: !root.rule-profile-enabled || root.game-index != 0;
+            }
+            TinyAction {
+                edit: true;
+                accessibility-name: "Edit " + row.name;
+                tooltip: "Edit Rule";
+                clicked => { root.rule-target("open", index); }
+            }
+            menu-button := TinyAction {
+                accessibility-name: "Actions for " + row.name;
+                clicked => {
+                    root.rule-action-index = index;
+                    let anchor = menu-button.absolute-position;
+                    root.rule-menu-x = max(8px, min(root.width - 185px, anchor.x + menu-button.width - 177px));
+                    let below = anchor.y + menu-button.height + 4px;
+                    root.rule-menu-y = below + 122px <= root.height - 8px ? below : max(8px, anchor.y - 126px);
+                    rule-menu.show();
+                }
+            }
+        }
+    }
+
+}
+
+if root.editing-rule: VerticalBox {
+    horizontal-stretch: 1;
+    spacing: 7px;
+    SectionCard {
+        vertical-inset: 6px;
+        HorizontalLayout {
+            height: 37px;
+            spacing: 10px;
+            cross-axis-alignment: center;
+            Text {
+                text: "Name";
+                color: #d4d5da;
+                font-size: 13px;
+            }
+            FieldInput {
+                horizontal-stretch: 1;
+                text <=> root.rule-name;
+                accessibility-name: "Rule Name";
+                invalid: root.rule-error-field == "name";
+                placeholder-text: "Rule Name";
+                init => { if (root.rule-panel.focus-name) { self.begin-edit(); } }
+                text-edited(value) => { root.rule-edit("name", value); }
+            }
+            SwitchControl {
+                checked <=> root.rule-enabled;
+                accessibility-name: "Enable " + root.rule-name;
+                toggled => { root.rule-target("toggle", root.rule-panel.rule-index); }
+            }
+        }
+    }
+    if root.rule-capability != "": Text {
+        text: root.rule-capability;
+        color: #a9aab2;
+        font-size: 12px;
+        wrap: word-wrap;
+    }
+    if root.rule-panel.blocks.length > 1: SelectField {
+        viewport-height: root.height;
+        entries: root.rule-panel.blocks;
+        current-index: root.rule-panel.block-index;
+        accessibility-name: "When/Then Block";
+        selected(value) => { root.rule-select("block", value); }
+    }
+    HorizontalLayout {
+        height: 34px;
+        spacing: 8px;
+        cross-axis-alignment: center;
+        SectionHeading { text: "When"; horizontal-stretch: 1; }
+        if root.rule-panel.groups.length > 1: ActionButton {
+            width: 92px;
+            label: root.rule-panel.group-mode == 0 ? "All Groups" : "Any Group";
+            accent: root.rule-panel.group-mode == 0 ? #8dccf2 : #f0a763;
+            accessibility-name: "Group Match";
+            clicked => { root.rule-select("branch-mode", 1 - root.rule-panel.group-mode); }
+        }
+        ActionButton { width: 87px; label: "Add Group"; clicked => { root.rule-command("new-group"); } }
+    }
+    for group[group-index] in root.rule-panel.groups: SectionCard {
+        vertical-inset: 7px;
+        VerticalLayout {
+            spacing: 6px;
+            HorizontalLayout {
+                height: 30px;
+                spacing: 6px;
+                cross-axis-alignment: center;
+                Text {
+                    text: "Group " + (group-index + 1);
+                    font-size: 12px;
+                    font-weight: 650;
+                    color: #e1e2e7;
+                }
+                Rectangle { horizontal-stretch: 1; }
+                if group.conditions.length > 1: ActionButton {
+                    width: 106px;
+                    height: 28px;
+                    label: group.mode == 0 ? "All Conditions" : "Any Condition";
+                    accent: group.mode == 0 ? #8dccf2 : #f0a763;
+                    accessibility-name: "Condition Match";
+                    clicked => { root.rule-group("mode", group-index, 1 - group.mode); }
+                }
+                if root.rule-panel.groups.length > 1: RuleRemoveButton {
+                    accessibility-name: "Remove Group " + (group-index + 1);
+                    clicked => { root.rule-group("remove", group-index, 0); }
+                }
+            }
+            Separator {}
+            for condition[condition-index] in group.conditions: VerticalLayout {
+                spacing: 5px;
+                if !(group-index == root.rule-panel.group-index && condition-index == root.rule-panel.condition-index): Rectangle {
+                    height: 28px;
+                    border-radius: 5px;
+                    background: summary-hit.has-hover ? #303137 : #28292c;
+                    Text {
+                        x: 8px;
+                        width: parent.width - 35px;
+                        text: condition.label;
+                        font-size: 12px;
+                        color: GameColors.gem(condition.gem);
+                        vertical-alignment: center;
+                        overflow: elide;
+                    }
+                    Path {
+                        x: parent.width - 17px; y: 9px;
+                        width: 8px; height: 10px;
+                        commands: "M 2 2 L 6 5 L 2 8";
+                        stroke: #8e9097; stroke-width: 1.3px;
+                    }
+                    summary-hit := TouchArea {
+                        mouse-cursor: pointer;
+                        accessible-role: button;
+                        accessible-label: "Edit Condition " + (condition-index + 1);
+                        clicked => { root.rule-condition(group-index, condition-index); }
+                    }
+                }
+                if group-index == root.rule-panel.group-index && condition-index == root.rule-panel.condition-index: Rectangle {
+                    private property <int> error-revision: root.rule-condition-error-revision;
+                    changed error-revision => { root.reveal-rule-condition(self.absolute-position.y, self.height); }
+                    background: #202123;
+                    border-radius: 6px;
+                    VerticalLayout {
+                        padding: 6px;
+                        spacing: 6px;
+                        HorizontalLayout {
+                            spacing: 6px;
+                            cross-axis-alignment: center;
+                            SelectField {
+                                min-width: 108px;
+                                horizontal-stretch: 1;
+                                viewport-height: root.height;
+                                entries: root.rule-panel.kinds;
+                                current-index: root.rule-panel.kind;
+                                accessibility-name: "Condition";
+                                selected(value) => { root.rule-select("field", value); }
+                            }
+                            if root.rule-panel.modes.length > 1: SelectField {
+                                width: root.rule-panel.kind <= 2 ? 96px : root.rule-panel.wide-mode ? 146px : 114px;
+                                min-popup-width: 125px;
+                                viewport-height: root.height;
+                                viewport-width: root.width;
+                                entries: root.rule-panel.modes;
+                                current-index: root.rule-panel.mode;
+                                accessibility-name: "Condition Mode";
+                                selected(value) => { root.rule-select("mode", value); }
+                            }
+                            if !root.rule-panel.boolean-field: SelectField {
+                                width: 46px;
+                                min-popup-width: 80px;
+                                viewport-height: root.height;
+                                viewport-width: root.width;
+                                entries: ["=", "≠", ">", "≥", "<", "≤"];
+                                entry-hints: ["Equal to", "Not equal to", "Greater than",
+                                    "Greater than or equal to", "Less than", "Less than or equal to"];
+                                current-index: root.rule-panel.comparison;
+                                accessibility-name: "Evaluator";
+                                invalid: root.rule-error-field == "evaluator";
+                                selected(value) => { root.rule-select("evaluator", value); }
+                            }
+                            if !root.rule-panel.boolean-field: FieldInput {
+                                width: 67px;
+                                numeric: true;
+                                unit: root.rule-panel.suffix;
+                                text <=> root.rule-value;
+                                accessibility-name: "Condition Value";
+                                invalid: root.rule-error-field == "value";
+                                text-edited(value) => { root.rule-edit("value", value); }
+                            }
+                            if group.conditions.length > 1: RuleRemoveButton {
+                                accessibility-name: "Remove Condition";
+                                clicked => { root.rule-command("remove-condition"); }
+                            }
+                        }
+                        if root.rule-panel.boolean-field || root.rule-panel.id-kind > 0: HorizontalLayout {
+                            spacing: 6px;
+                            cross-axis-alignment: center;
+                            if root.rule-panel.id-kind == 1 || root.rule-panel.id-kind == 2 || root.rule-panel.id-kind == 3: CatalogField {
+                                horizontal-stretch: 1;
+                                min-width: 120px;
+                                viewport-height: root.height;
+                                viewport-width: root.width;
+                                display-label: root.rule-panel.selected-label;
+                                gem: root.rule-panel.selected-gem;
+                                placeholder: root.rule-panel.is-exerted ? "Choose Warcry" : root.rule-panel.id-kind == 3 ? "Choose Skill" : "Choose Buff";
+                                accessibility-name: "Condition ID";
+                                invalid: root.rule-error-field == "target";
+                                catalog: root.rule-panel.is-exerted ? root.rule-warcries :
+                                    root.rule-panel.uses-remaining ? root.rule-stored-use-skills :
+                                    root.rule-panel.buff-stacks ? root.rule-stackable-buffs :
+                                    root.rule-panel.id-kind == 3 ? root.rule-skills :
+                                    root.rule-panel.id-kind == 2 ? root.rule-entity-buffs : root.rule-buffs;
+                                refresh-entries => {
+                                    root.rule-command(root.rule-panel.is-exerted ? "warcries" :
+                                        root.rule-panel.uses-remaining ? "stored-use-skills" :
+                                        root.rule-panel.buff-stacks ? "stackable-buffs" :
+                                        root.rule-panel.id-kind == 3 ? "skills" :
+                                        root.rule-panel.id-kind == 2 ? "entity-buffs" : "buffs");
+                                }
+                                chosen(value) => { root.rule-edit("id", value); }
+                            }
+                            if root.rule-panel.id-kind == 4: FieldInput {
+                                horizontal-stretch: 1;
+                                text <=> root.rule-target-id;
+                                placeholder-text: "Area Name or ID";
+                                accessibility-name: "Condition ID";
+                                invalid: root.rule-error-field == "target";
+                                text-edited(value) => { root.rule-edit("id", value); }
+                            }
+                            if root.rule-panel.area-type: SelectField {
+                                horizontal-stretch: 1;
+                                viewport-height: root.height;
+                                entries: ["Combat Area", "Hideout", "Town"];
+                                current-index: root.rule-panel.area-index;
+                                accessibility-name: "Area Type";
+                                invalid: root.rule-error-field == "target";
+                                selected(value) => { root.rule-select("area-type", value); }
+                            }
+                            if root.rule-panel.boolean-field: SelectField {
+                                width: 111px;
+                                viewport-height: root.height;
+                                entries: [root.rule-panel.positive-label, root.rule-panel.negative-label];
+                                current-index: root.rule-panel.comparison;
+                                accessibility-name: "Evaluator";
+                                invalid: root.rule-error-field == "evaluator";
+                                selected(value) => { root.rule-select("evaluator", value); }
+                            }
+                        }
+                        if root.rule-panel.is-owned-entity || root.rule-panel.buff-stacks: HorizontalLayout {
+                            spacing: 8px;
+                            cross-axis-alignment: center;
+                            Text { text: "Source Skill"; color: #a9aab2; font-size: 12px; }
+                            CatalogField {
+                                horizontal-stretch: 1;
+                                min-width: 120px;
+                                viewport-height: root.height;
+                                viewport-width: root.width;
+                                display-label: root.rule-panel.source-skill-label;
+                                placeholder: root.rule-panel.is-owned-entity ? "Any Owned Entity" : "Any Source";
+                                gem: root.rule-panel.source-skill-gem;
+                                accessibility-name: root.rule-panel.is-owned-entity ? "Entity Source Skill" : "Buff Source Skill";
+                                invalid: root.rule-error-field == (root.rule-panel.is-owned-entity ? "entity-skill" : "source-skill");
+                                catalog: root.rule-panel.is-owned-entity ? root.rule-entity-skills : root.rule-buff-skills;
+                                refresh-entries => { root.rule-command(root.rule-panel.is-owned-entity ? "entity-skills" : "buff-skills"); }
+                                chosen(value) => { root.rule-edit(root.rule-panel.is-owned-entity ? "entity-skill" : "source-skill", value); }
+                            }
+                        }
+                        if root.rule-panel.is-nearby: HorizontalLayout {
+                            spacing: 6px;
+                            cross-axis-alignment: center;
+                            Text { text: "Within"; color: #a9aab2; font-size: 12px; }
+                            FieldInput {
+                                width: 60px;
+                                numeric: true;
+                                text <=> root.rule-radius;
+                                accessibility-name: "Nearby Radius";
+                                invalid: root.rule-error-field == "radius";
+                                text-edited(value) => { root.rule-edit("radius", value); }
+                            }
+                            Text { text: "grid units"; color: #a9aab2; font-size: 12px; }
+                            Rectangle { horizontal-stretch: 1; }
+                            if root.rule-panel.is-enemies: RaritySelect {
+                                width: 105px;
+                                viewport-height: root.height;
+                                current-index: root.rule-panel.rarity;
+                                accessibility-name: "Minimum Rarity";
+                                invalid: root.rule-error-field == "rarity";
+                                selected(value) => { root.rule-select("rarity", value); }
+                            }
+                        }
+                    }
+                }
+            }
+            HorizontalLayout {
+                height: 27px;
+                spacing: 6px;
+                ActionButton {
+                    width: 106px;
+                    height: 27px;
+                    label: "Add Condition";
+                    clicked => { root.rule-group("add-condition", group-index, 0); }
+                }
+                Rectangle { horizontal-stretch: 1; }
+                if group-index == root.rule-panel.group-index && root.rule-panel.condition-index >= 0: ActionButton {
+                    width: 54px;
+                    height: 27px;
+                    label: "Done";
+                    clicked => { root.rule-command("collapse-condition"); }
+                }
+            }
+        }
+    }
+    SectionHeading { text: "Then"; separated: true; }
+    SectionCard {
+        vertical-inset: 4px;
+        HorizontalLayout {
+            height: 40px;
+            spacing: 8px;
+            cross-axis-alignment: center;
+            SelectField {
+                width: 103px;
+                min-popup-width: 128px;
+                entries: ["Cast Skill", "Use Flask"];
+                current-index: root.rule-panel.flask-slot > 0 ? 1 : 0;
+                viewport-height: root.height;
+                accessibility-name: "Action Type";
+                selected(index) => { root.rule-select("action-type", index); }
+            }
+            if root.rule-panel.flask-slot > 0: SelectField {
+                horizontal-stretch: 1;
+                entries: root.rule-flask-slots;
+                current-index: root.rule-panel.flask-slot - 1;
+                viewport-height: root.height;
+                accessibility-name: "Flask Slot";
+                invalid: root.rule-error-field == "flask";
+                opening => { root.rule-command("flasks"); }
+                selected(index) => { root.rule-select("flask-slot", index); }
+            }
+            if root.rule-panel.flask-slot == 0: CatalogField {
+                horizontal-stretch: 1;
+                min-width: 140px;
+                viewport-height: root.height;
+                viewport-width: root.width;
+                accessibility-name: "Cast Skill";
+                invalid: root.rule-error-field == "skill";
+                placeholder: "Choose Skill";
+                display-label: root.rule-panel.skill-label;
+                gem: root.rule-panel.skill-gem;
+                catalog: root.rule-skills;
+                refresh-entries => { root.rule-command("skills"); }
+                chosen(value) => { root.rule-edit("skill", value); }
+            }
+            if root.rule-panel.flask-slot == 0: KeybindField {
+                value: root.rule-panel.key;
+                accessibility-name: "Rule Keybind";
+                invalid: root.rule-error-field == "key";
+                captured(value) => { root.rule-edit("key", value); }
+            }
+        }
+        Separator {}
+        HorizontalLayout {
+            height: 40px;
+            spacing: 8px;
+            cross-axis-alignment: center;
+            Text { text: "Minimum Interval"; color: #cfd0d5; font-size: 13px; }
+            FieldInput {
+                width: 93px;
+                numeric: true;
+                text <=> root.rule-interval;
+                unit: "ms";
+                accessibility-name: "Minimum Interval";
+                invalid: root.rule-error-field == "interval";
+                text-edited(value) => { root.rule-edit("interval", value); }
+            }
+            Rectangle { horizontal-stretch: 1; }
+            ActionButton { width: 71px; label: "Dry Run"; clicked => { root.rule-command("test"); } }
+        }
+    }
+    if root.rule-feedback != "": Text {
+        text: root.rule-feedback;
+        color: #b0b5bf;
+        font-size: 12px;
+        wrap: word-wrap;
+    }
+}
+
 if root.page == 0: VerticalBox {
     horizontal-stretch: 1;
     cross-axis-alignment: stretch;
@@ -1612,14 +2502,14 @@ if root.page == 0: VerticalBox {
     SectionCard {
         RecoveryRow {
             label: "Life";
-            enabled-color: #e05030;
+            enabled-color: GameColors.red-gem;
             checked <=> root.life-enabled;
             value <=> root.life-threshold;
         }
         Separator {}
         RecoveryRow {
             label: "Mana";
-            enabled-color: #7070ff;
+            enabled-color: GameColors.blue-gem;
             checked <=> root.mana-enabled;
             value <=> root.mana-threshold;
         }
@@ -1723,7 +2613,7 @@ if root.page == 1 && root.game-index == 0: VerticalBox {
         }
     }
     if !root.show-skill-catalog && !root.displayed-skills.bladefall &&
-        !root.displayed-skills.blood-rage && !root.displayed-skills.convocation &&
+        !root.displayed-skills.blood-rage && !root.displayed-skills.bone-offering && !root.displayed-skills.convocation &&
         !root.displayed-skills.focus && !root.displayed-skills.immortal-call && !root.displayed-skills.molten-shell &&
         !root.displayed-skills.spirit-offering && !root.displayed-skills.steelskin: SectionCard {
         Text {
@@ -1735,10 +2625,13 @@ if root.page == 1 && root.game-index == 0: VerticalBox {
     // Keep skill cards alphabetical by display name.
     if root.show-skill-catalog || root.displayed-skills.bladefall: SectionCard {
         ToggleRow {
-            label: "Bladefall of Trarthus"; strong-label: true; enabled-color: #70ff70;
+            label: "Bladefall of Trarthus"; strong-label: true; enabled-color: GameColors.green-gem;
             checked <=> root.bladefall-enabled;
             collapsible: true; expanded <=> root.bladefall-expanded;
-            toggled => { if (root.bladefall-enabled) { root.bladefall-expanded = true; } }
+            toggled => {
+                if (root.bladefall-enabled) { root.bladefall-expanded = true; }
+                root.preset-toggled(self.label, root.bladefall-enabled);
+            }
         }
         if root.bladefall-enabled && root.bladefall-expanded: VerticalLayout {
             spacing: 0px;
@@ -1748,10 +2641,13 @@ if root.page == 1 && root.game-index == 0: VerticalBox {
     }
     if root.show-skill-catalog || root.displayed-skills.blood-rage: SectionCard {
         ToggleRow {
-            label: "Blood Rage"; strong-label: true; enabled-color: #70ff70;
+            label: "Blood Rage"; strong-label: true; enabled-color: GameColors.green-gem;
             checked <=> root.blood-enabled;
             collapsible: true; expanded <=> root.blood-expanded;
-            toggled => { if (root.blood-enabled) { root.blood-expanded = true; } }
+            toggled => {
+                if (root.blood-enabled) { root.blood-expanded = true; }
+                root.preset-toggled(self.label, root.blood-enabled);
+            }
         }
         if root.blood-enabled && root.blood-expanded: VerticalLayout {
             spacing: 0px;
@@ -1770,12 +2666,24 @@ if root.page == 1 && root.game-index == 0: VerticalBox {
             }
         }
     }
+    if root.show-skill-catalog || root.displayed-skills.bone-offering: OfferingCard {
+        label: "Bone Offering";
+        enabled <=> root.bone-offering-enabled;
+        expanded <=> root.bone-offering-expanded;
+        key <=> root.bone-offering-key;
+        count <=> root.bone-offering-count;
+        radius <=> root.bone-offering-radius;
+        toggled(enabled) => { root.preset-toggled(self.label, enabled); }
+    }
     if root.show-skill-catalog || root.displayed-skills.convocation: SectionCard {
         ToggleRow {
-            label: "Convocation"; strong-label: true; enabled-color: #ffffff;
+            label: "Convocation"; strong-label: true; enabled-color: GameColors.white-gem;
             checked <=> root.convocation-enabled;
             collapsible: true; expanded <=> root.convocation-expanded;
-            toggled => { if (root.convocation-enabled) { root.convocation-expanded = true; } }
+            toggled => {
+                if (root.convocation-enabled) { root.convocation-expanded = true; }
+                root.preset-toggled(self.label, root.convocation-enabled);
+            }
         }
         if root.convocation-enabled && root.convocation-expanded: VerticalLayout {
             spacing: 0px;
@@ -1785,10 +2693,13 @@ if root.page == 1 && root.game-index == 0: VerticalBox {
     }
     if root.show-skill-catalog || root.displayed-skills.focus: SectionCard {
         ToggleRow {
-            label: "Focus"; strong-label: true; enabled-color: #ffffff;
+            label: "Focus"; strong-label: true; enabled-color: GameColors.white-gem;
             checked <=> root.focus-enabled;
             collapsible: true; expanded <=> root.focus-expanded;
-            toggled => { if (root.focus-enabled) { root.focus-expanded = true; } }
+            toggled => {
+                if (root.focus-enabled) { root.focus-expanded = true; }
+                root.preset-toggled(self.label, root.focus-enabled);
+            }
         }
         if root.focus-enabled && root.focus-expanded: VerticalLayout {
             spacing: 0px;
@@ -1808,10 +2719,13 @@ if root.page == 1 && root.game-index == 0: VerticalBox {
     }
     if root.show-skill-catalog || root.displayed-skills.immortal-call: SectionCard {
         ToggleRow {
-            label: "Immortal Call"; strong-label: true; enabled-color: #e05030;
+            label: "Immortal Call"; strong-label: true; enabled-color: GameColors.red-gem;
             checked <=> root.immortal-enabled;
             collapsible: true; expanded <=> root.immortal-expanded;
-            toggled => { if (root.immortal-enabled) { root.immortal-expanded = true; } }
+            toggled => {
+                if (root.immortal-enabled) { root.immortal-expanded = true; }
+                root.preset-toggled(self.label, root.immortal-enabled);
+            }
         }
         if root.immortal-enabled && root.immortal-expanded: VerticalLayout {
             spacing: 0px;
@@ -1828,10 +2742,13 @@ if root.page == 1 && root.game-index == 0: VerticalBox {
     }
     if root.show-skill-catalog || root.displayed-skills.molten-shell: SectionCard {
         ToggleRow {
-            label: "Molten Shell"; strong-label: true; enabled-color: #e05030;
+            label: "Molten Shell"; strong-label: true; enabled-color: GameColors.red-gem;
             checked <=> root.molten-enabled;
             collapsible: true; expanded <=> root.molten-expanded;
-            toggled => { if (root.molten-enabled) { root.molten-expanded = true; } }
+            toggled => {
+                if (root.molten-enabled) { root.molten-expanded = true; }
+                root.preset-toggled(self.label, root.molten-enabled);
+            }
         }
         if root.molten-enabled && root.molten-expanded: VerticalLayout {
             spacing: 0px;
@@ -1846,29 +2763,24 @@ if root.page == 1 && root.game-index == 0: VerticalBox {
             }
         }
     }
-    if root.show-skill-catalog || root.displayed-skills.spirit-offering: SectionCard {
-        ToggleRow {
-            label: "Spirit Offering"; strong-label: true; enabled-color: #7070ff;
-            checked <=> root.offering-enabled;
-            collapsible: true; expanded <=> root.offering-expanded;
-            toggled => { if (root.offering-enabled) { root.offering-expanded = true; } }
-        }
-        if root.offering-enabled && root.offering-expanded: VerticalLayout {
-            spacing: 0px;
-            Separator {}
-            SkillKeyRow { skill-name: "Spirit Offering"; value <=> root.offering-key; }
-            Separator {}
-            NumberRow { label: "Corpses"; indent: 12px; value <=> root.offering-count; unit: ""; }
-            Separator { indent: 12px; }
-            RadiusRow { value <=> root.offering-radius; }
-        }
+    if root.show-skill-catalog || root.displayed-skills.spirit-offering: OfferingCard {
+        label: "Spirit Offering";
+        enabled <=> root.offering-enabled;
+        expanded <=> root.offering-expanded;
+        key <=> root.offering-key;
+        count <=> root.offering-count;
+        radius <=> root.offering-radius;
+        toggled(enabled) => { root.preset-toggled(self.label, enabled); }
     }
     if root.show-skill-catalog || root.displayed-skills.steelskin: SectionCard {
         ToggleRow {
-            label: "Steelskin"; strong-label: true; enabled-color: #e05030;
+            label: "Steelskin"; strong-label: true; enabled-color: GameColors.red-gem;
             checked <=> root.steel-enabled;
             collapsible: true; expanded <=> root.steel-expanded;
-            toggled => { if (root.steel-enabled) { root.steel-expanded = true; } }
+            toggled => {
+                if (root.steel-enabled) { root.steel-expanded = true; }
+                root.preset-toggled(self.label, root.steel-enabled);
+            }
         }
         if root.steel-enabled && root.steel-expanded: VerticalLayout {
             spacing: 0px;
@@ -2038,6 +2950,7 @@ if root.page == 3: VerticalBox {
                 accessibility-name: "Automation keybind";
                 value: root.automation-key;
                 allow-modifier: false;
+                allow-mouse: false;
                 captured(key) => { root.save-automation-key(key); }
             }
         }
@@ -2099,6 +3012,120 @@ if root.page == 3: VerticalBox {
                     }
                 }
             }
+        }
+    }
+    if root.dry-run-open: Rectangle {
+        background: #00000099;
+        TouchArea { clicked => { root.dry-run-open = false; } }
+        Rectangle {
+            width: min(565px, parent.width - 44px);
+            height: min(parent.height - 44px, clamp(results-content.preferred-height + 163px, 190px, 490px));
+            border-radius: 12px;
+            border-width: 1px;
+            border-color: #45464c;
+            background: #202123;
+            TouchArea {}
+            focus := FocusScope {
+                capture-key-pressed(event) => {
+                    if (event.text == Key.Escape) {
+                        root.dry-run-open = false;
+                        accept
+                    } else {
+                        reject
+                    }
+                }
+                init => { self.focus(); }
+                VerticalLayout {
+                    padding: 16px;
+                    spacing: 10px;
+                    Text {
+                        text: "Dry Run Results";
+                        color: #ececf0;
+                        font-size: 16px;
+                        font-weight: 650;
+                    }
+                    DryRunStatus {
+                        text: root.dry-run-summary;
+                        state: root.dry-run-state;
+                        wrap: word-wrap;
+                    }
+                    Separator {}
+                    results-scroll := ScrollView {
+                        vertical-stretch: 1;
+                        horizontal-scrollbar-policy: always-off;
+                        content-width: self.visible-width;
+                        content-height: results-content.preferred-height;
+                        results-content := VerticalLayout {
+                            width: results-scroll.visible-width;
+                            height: self.preferred-height;
+                            padding-right: 8px;
+                            spacing: 9px;
+                            if root.dry-run-action != "": VerticalLayout {
+                                spacing: 4px;
+                                Text { text: "Action"; color: #ececf0; font-size: 13px; font-weight: 650; }
+                                Text { text: root.dry-run-action; color: #c4c6ce; font-size: 12px; wrap: word-wrap; }
+                            }
+                            for group in root.dry-run-groups: VerticalLayout {
+                                spacing: 5px;
+                                HorizontalLayout {
+                                    spacing: 8px;
+                                    cross-axis-alignment: center;
+                                    Text { text: group.label; color: #ececf0; font-size: 13px; font-weight: 650; }
+                                    DryRunBadge { state: group.state; }
+                                    Rectangle { horizontal-stretch: 1; }
+                                }
+                                for row in group.rows: Rectangle {
+                                    border-radius: 6px;
+                                    background: row.state == 2 ? #362629 : row.state == 0 ? #322c24 : #292a2d;
+                                    VerticalLayout {
+                                        padding: 7px;
+                                        spacing: 3px;
+                                        HorizontalLayout {
+                                            spacing: 8px;
+                                            DryRunBadge { state: row.state; }
+                                            Text { text: row.label; color: #ececf0; font-size: 12px; wrap: word-wrap; horizontal-stretch: 1; vertical-alignment: center; }
+                                        }
+                                        if row.observed != "": Text {
+                                            text: row.observed;
+                                            color: #aeb1bc;
+                                            font-size: 12px;
+                                            wrap: word-wrap;
+                                        }
+                                    }
+                                }
+                            }
+                            if root.dry-run-diagnostics != "": VerticalLayout {
+                                spacing: 4px;
+                                Text { text: "Reader Details"; color: #ececf0; font-size: 13px; font-weight: 650; }
+                                Text { text: root.dry-run-diagnostics; color: #aeb1bc; font-size: 12px; wrap: word-wrap; }
+                            }
+                        }
+                    }
+                    Separator {}
+                    HorizontalLayout {
+                        spacing: 8px;
+                        Rectangle { horizontal-stretch: 1; }
+                        ActionButton {
+                            width: 100px;
+                            label: copied ? "Copied" : "Copy Report";
+                            property <bool> copied;
+                            clicked => {
+                                copy-buffer.select-all();
+                                copy-buffer.copy();
+                                copy-buffer.clear-selection();
+                                self.copied = true;
+                            }
+                        }
+                        ActionButton {
+                            width: 70px;
+                            label: "Close";
+                            primary: true;
+                            clicked => { root.dry-run-open = false; }
+                        }
+                    }
+                }
+            }
+            copy-buffer := TextEdit { visible: false; read-only: true; text: root.dry-run-report; }
         }
     }
     status-tooltip := Rectangle {

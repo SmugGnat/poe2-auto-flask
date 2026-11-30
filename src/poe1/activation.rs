@@ -44,6 +44,11 @@ impl ActivationGuard {
         self.life.is_some()
     }
 
+    pub(crate) fn slot_recently_sent(&self, slot: usize, now: Instant) -> bool {
+        self.last_sent[slot]
+            .is_some_and(|(_, sent_at)| now.saturating_duration_since(sent_at) < SETTLING_GUARD)
+    }
+
     /// Record exactly the sampled, pre-send charges and most recently verified
     /// vitals. Only called after SendInput succeeded.
     pub fn mark(

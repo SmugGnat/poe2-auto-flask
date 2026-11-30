@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 
 use super::types::{FlaskType, UniqueFlask};
 use crate::config::{invalid, Config, FlaskConfig};
-use crate::input::{named_key_code, AutomationKey, KeyBinding};
+use crate::input::{named_skill_key_code, AutomationKey, KeyBinding};
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
@@ -31,7 +31,8 @@ pub struct Poe1Config {
 pub struct Poe1SkillsConfig {
     pub molten_shell: MoltenShellConfig,
     pub blood_rage: BloodRageConfig,
-    pub spirit_offering: SpiritOfferingConfig,
+    pub spirit_offering: OfferingConfig,
+    pub bone_offering: OfferingConfig,
     pub steelskin: SteelskinConfig,
     pub bladefall_of_trarthus: BladefallOfTrarthusConfig,
     pub convocation: ConvocationConfig,
@@ -40,21 +41,67 @@ pub struct Poe1SkillsConfig {
 }
 
 impl Poe1SkillsConfig {
-    pub fn validate_toggle_key(&self, toggle: AutomationKey) -> io::Result<()> {
-        for (enabled, binding) in [
-            (self.molten_shell.enabled, self.molten_shell.binding()),
-            (self.blood_rage.enabled, self.blood_rage.binding()),
-            (self.spirit_offering.enabled, self.spirit_offering.binding()),
-            (self.steelskin.enabled, self.steelskin.binding()),
+    pub fn enabled_bindings(&self) -> io::Result<Vec<KeyBinding>> {
+        Ok(self
+            .enabled_named_bindings()?
+            .into_iter()
+            .map(|(_, key)| key)
+            .collect())
+    }
+
+    pub fn enabled_named_bindings(&self) -> io::Result<Vec<(&'static str, KeyBinding)>> {
+        [
             (
+                "Molten Shell",
+                self.molten_shell.enabled,
+                self.molten_shell.binding(),
+            ),
+            (
+                "Blood Rage",
+                self.blood_rage.enabled,
+                self.blood_rage.binding(),
+            ),
+            (
+                "Spirit Offering",
+                self.spirit_offering.enabled,
+                self.spirit_offering.binding(SPIRIT_OFFERING_PATH),
+            ),
+            (
+                "Bone Offering",
+                self.bone_offering.enabled,
+                self.bone_offering.binding(BONE_OFFERING_PATH),
+            ),
+            (
+                "Steelskin",
+                self.steelskin.enabled,
+                self.steelskin.binding(),
+            ),
+            (
+                "Bladefall of Trarthus",
                 self.bladefall_of_trarthus.enabled,
                 self.bladefall_of_trarthus.binding(),
             ),
-            (self.convocation.enabled, self.convocation.binding()),
-            (self.focus.enabled, self.focus.binding()),
-            (self.immortal_call.enabled, self.immortal_call.binding()),
-        ] {
-            if enabled && toggle.conflicts_with(binding?) {
+            (
+                "Convocation",
+                self.convocation.enabled,
+                self.convocation.binding(),
+            ),
+            ("Focus", self.focus.enabled, self.focus.binding()),
+            (
+                "Immortal Call",
+                self.immortal_call.enabled,
+                self.immortal_call.binding(),
+            ),
+        ]
+        .into_iter()
+        .filter(|(_, enabled, _)| *enabled)
+        .map(|(name, _, key)| key.map(|key| (name, key)))
+        .collect()
+    }
+
+    pub fn validate_toggle_key(&self, toggle: AutomationKey) -> io::Result<()> {
+        for binding in self.enabled_bindings()? {
+            if toggle.conflicts_with(binding) {
                 return Err(invalid(format!(
                     "{} is already assigned to an enabled skill. Choose a different automation key or skill keybind.",
                     toggle.label()
@@ -344,14 +391,17 @@ impl BloodRageConfig {
 /// cast duration; the ordinary skill readiness and attempt guard still apply.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
-pub struct SpiritOfferingConfig {
+pub struct OfferingConfig {
     pub enabled: bool,
     pub key: String,
     pub nearby_radius: u16,
     pub nearby_minimum_count: u16,
 }
 
-impl Default for SpiritOfferingConfig {
+pub const SPIRIT_OFFERING_PATH: &str = "poe1.skills.spirit_offering";
+pub const BONE_OFFERING_PATH: &str = "poe1.skills.bone_offering";
+
+impl Default for OfferingConfig {
     fn default() -> Self {
         Self {
             enabled: false,
@@ -362,23 +412,21 @@ impl Default for SpiritOfferingConfig {
     }
 }
 
-impl SpiritOfferingConfig {
-    pub fn binding(&self) -> io::Result<KeyBinding> {
-        skill_binding(&self.key, "poe1.skills.spirit_offering.key")
+impl OfferingConfig {
+    pub fn binding(&self, path: &str) -> io::Result<KeyBinding> {
+        skill_binding(&self.key, &format!("{path}.key"))
     }
 
-    pub fn validate(&self) -> io::Result<()> {
+    fn validate(&self, path: &str) -> io::Result<()> {
         if !(1..=150).contains(&self.nearby_radius) {
-            return Err(invalid(
-                "poe1.skills.spirit_offering.nearby_radius must be 1..=150",
-            ));
+            return Err(invalid(format!("{path}.nearby_radius must be 1..=150")));
         }
         if !(1..=512).contains(&self.nearby_minimum_count) {
-            return Err(invalid(
-                "poe1.skills.spirit_offering.nearby_minimum_count must be 1..=512",
-            ));
+            return Err(invalid(format!(
+                "{path}.nearby_minimum_count must be 1..=512"
+            )));
         }
-        self.binding()?;
+        self.binding(path)?;
         Ok(())
     }
 }
@@ -387,7 +435,7 @@ pub fn skill_binding(key: &str, config_path: &str) -> io::Result<KeyBinding> {
     let key = key.trim().to_ascii_uppercase();
     let invalid_format = || {
         invalid(format!(
-            "{config_path} must be A-Z, 0-9 or F1-F12 with at most one Ctrl, Shift or Alt modifier"
+            "{config_path} must be A-Z, 0-9, F1-F12, Right Click or Middle Click with at most one Ctrl, Shift or Alt modifier"
         ))
     };
     let (key, modifier) = match key.split_once('+') {
@@ -402,8 +450,8 @@ pub fn skill_binding(key: &str, config_path: &str) -> io::Result<KeyBinding> {
         }
         None => (key.as_str(), 0),
     };
-    let vk = named_key_code(key).ok_or_else(invalid_format)?;
-    KeyBinding::from_poe(vk, modifier)
+    let vk = named_skill_key_code(key).ok_or_else(invalid_format)?;
+    KeyBinding::for_skill(vk, modifier)
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -628,18 +676,22 @@ impl Config {
             }
             skills.push(summary_entry("Blood Rage", &gates));
         }
-        let offering = &self.poe1.skills.spirit_offering;
-        if offering.enabled {
-            skills.push(summary_entry(
-                "Spirit Offering",
-                &[
-                    offering.key.clone(),
-                    format!(
-                        "corpses >={} @{}",
-                        offering.nearby_minimum_count, offering.nearby_radius
-                    ),
-                ],
-            ));
+        for (label, offering) in [
+            ("Spirit Offering", &self.poe1.skills.spirit_offering),
+            ("Bone Offering", &self.poe1.skills.bone_offering),
+        ] {
+            if offering.enabled {
+                skills.push(summary_entry(
+                    label,
+                    &[
+                        offering.key.clone(),
+                        format!(
+                            "corpses >={} @{}",
+                            offering.nearby_minimum_count, offering.nearby_radius
+                        ),
+                    ],
+                ));
+            }
         }
         let steel = &self.poe1.skills.steelskin;
         if steel.enabled {
@@ -709,49 +761,16 @@ impl Poe1Config {
     pub(crate) fn validate(&self) -> io::Result<()> {
         self.skills.molten_shell.validate()?;
         self.skills.blood_rage.validate()?;
-        self.skills.spirit_offering.validate()?;
+        self.skills.spirit_offering.validate(SPIRIT_OFFERING_PATH)?;
+        self.skills.bone_offering.validate(BONE_OFFERING_PATH)?;
         self.skills.steelskin.validate()?;
         self.skills.bladefall_of_trarthus.validate()?;
         self.skills.convocation.validate()?;
         self.skills.focus.validate()?;
         self.skills.immortal_call.validate()?;
-        let enabled_keys = [
-            (
-                self.skills.molten_shell.enabled,
-                self.skills.molten_shell.binding()?,
-            ),
-            (
-                self.skills.blood_rage.enabled,
-                self.skills.blood_rage.binding()?,
-            ),
-            (
-                self.skills.spirit_offering.enabled,
-                self.skills.spirit_offering.binding()?,
-            ),
-            (
-                self.skills.steelskin.enabled,
-                self.skills.steelskin.binding()?,
-            ),
-            (
-                self.skills.bladefall_of_trarthus.enabled,
-                self.skills.bladefall_of_trarthus.binding()?,
-            ),
-            (
-                self.skills.convocation.enabled,
-                self.skills.convocation.binding()?,
-            ),
-            (self.skills.focus.enabled, self.skills.focus.binding()?),
-            (
-                self.skills.immortal_call.enabled,
-                self.skills.immortal_call.binding()?,
-            ),
-        ];
-        for (index, (enabled, key)) in enabled_keys.iter().enumerate() {
-            if *enabled
-                && enabled_keys[index + 1..]
-                    .iter()
-                    .any(|(other_enabled, other_key)| *other_enabled && key == other_key)
-            {
+        let enabled_keys = self.skills.enabled_bindings()?;
+        for (index, key) in enabled_keys.iter().enumerate() {
+            if enabled_keys[index + 1..].contains(key) {
                 return Err(invalid(
                     "enabled PoE1 skill presets cannot use the same key",
                 ));

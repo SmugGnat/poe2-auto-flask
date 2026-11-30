@@ -111,6 +111,14 @@ key = "E"
 nearby_radius = 60
 nearby_minimum_count = 1
 
+# Cast when the game reports it usable and there are enough nearby corpses.
+# Recasts wait until Bone Offering expires on the player and their awake minions.
+[poe1.skills.bone_offering]
+enabled = false
+key = "E"
+nearby_radius = 60
+nearby_minimum_count = 1
+
 # Steelskin follows the same Life-or-Shield threshold rule as Molten Shell.
 # Guard skills share their cooldown in game and are never sent together.
 [poe1.skills.steelskin]

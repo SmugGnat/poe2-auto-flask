@@ -1,0 +1,583 @@
+# Skill display facts from Path of Building. Game data © Grinding Gear Games.
+# https://github.com/PathOfBuildingCommunity/PathOfBuilding/blob/c93b63b494cb6751ce61648eacb2d8f1b4fcce0b/src/Data/Gems.lua
+# Lowercase GrantedEffect ID, English name, UI gem color.
+absolution	Absolution	1
+absolutionaltx	Absolution of Inspiring	1
+alchemistsmark	Alchemist's Mark	2
+ambush	Ambush	2
+ancestralcry	Ancestral Cry	1
+anger	Anger	1
+animateguardian	Animate Guardian	1
+animateguardianaltx	Animate Guardian of Smiting	1
+animateweapon	Animate Weapon	2
+animateweaponaltx	Animate Weapon of Self Reflection	2
+animateweaponalty	Animate Weapon of Ranged Arms	2
+arc	Arc	3
+arcaltx	Arc of Surging	3
+arcalty	Arc of Oscillating	3
+arcanecloak	Arcane Cloak	3
+arcanelink	Arcane Link	3
+arcticarmour	Arctic Armour	2
+armageddonbrand	Armageddon Brand	3
+armageddonbrandaltx	Armageddon Brand of Volatility	3
+armageddonbrandalty	Armageddon Brand of Recall	3
+artilleryballista	Artillery Ballista	2
+artilleryballistaaltx	Artillery Ballista of Cross Strafe	2
+artilleryballistaalty	Artillery Ballista of Focus Fire	2
+assassinsmark	Assassin's Mark	3
+autoexertion	Autoexertion	1
+automation	Automation	3
+balllightning	Ball Lightning	3
+balllightningaltx	Ball Lightning of Orbiting	3
+balllightningalty	Ball Lightning of Static	3
+bane	Bane	3
+banealtx	Bane of Condemnation	3
+barrage	Barrage	2
+barragealtx	Barrage of Volley Fire	2
+battlemagescry	Battlemage's Cry	1
+beartrap	Bear Trap	2
+beartrapaltx	Bear Trap of Skewers	2
+berserk	Berserk	1
+bladeblast	Blade Blast	2
+bladeblastaltx	Blade Blast of Unloading	2
+bladeblastalty	Blade Blast of Dagger Detonation	2
+bladefall	Bladefall	2
+bladefallaltx	Bladefall of Volleys	2
+bladefallalty	Bladefall of Impaling	2
+bladefallaltz	Bladefall of Trarthus	2
+bladeflurry	Blade Flurry	2
+bladeflurryaltx	Blade Flurry of Incision	2
+bladestorm	Bladestorm	1
+bladestormaltx	Bladestorm of Uncertainty	1
+bladetrap	Blade Trap	2
+bladetrapaltx	Blade Trap of Greatswords	2
+bladetrapalty	Blade Trap of Laceration	2
+bladevortex	Blade Vortex	2
+bladevortexaltx	Blade Vortex of the Scythe	2
+blastrain	Blast Rain	2
+blastrainaltx	Blast Rain of Trarthus	2
+blazingsalvo	Blazing Salvo	3
+blight	Blight	3
+blightaltx	Blight of Contagion	3
+blightalty	Blight of Atrophy	3
+blinkarrow	Blink Arrow	2
+blinkarrowaltx	Blink Arrow of Bombarding Clones	2
+blinkarrowalty	Blink Arrow of Prismatic Clones	2
+bloodandsand	Blood and Sand	1
+bloodrage	Blood Rage	2
+bodyswap	Bodyswap	3
+bodyswapaltx	Bodyswap of Sacrifice	3
+boneoffering	Bone Offering	3
+boneshatter	Boneshatter	1
+boneshatteraltx	Boneshatter of Complex Trauma	1
+boneshatteralty	Boneshatter of Carnage	1
+brandrecall	Brand Recall	3
+brandsupport	Arcanist Brand	3
+burningarrow	Burning Arrow	2
+burningarrowaltx	Burning Arrow of Vigour	2
+causticarrow	Caustic Arrow	2
+causticarrowaltx	Caustic Arrow of Poison	2
+chainhook	Chain Hook	1
+chainhookaltx	Chain Hook of Angling	1
+chainhookalty	Chain Hook of Trarthus	1
+chargeddash	Charged Dash	2
+chargeddashaltx	Charged Dash of Projection	2
+clarity	Clarity	3
+cleave	Cleave	1
+cleavealtx	Cleave of Rage	1
+cobralash	Cobra Lash	2
+coldsnap	Cold Snap	3
+coldsnapaltx	Cold Snap of Power	3
+conductivity	Conductivity	3
+conflagration	Conflagration	2
+consecratedpath	Consecrated Path	1
+consecratedpathaltx	Consecrated Path of Endurance	1
+contagion	Contagion	3
+contagionaltx	Contagion of Subsiding	3
+contagionalty	Contagion of Transference	3
+conversiontrap	Conversion Trap	3
+convocation	Convocation	4
+corruptingfever	Corrupting Fever	1
+cracklinglance	Crackling Lance	3
+cracklinglancealtx	Crackling Lance of Branching	3
+cracklinglancealty	Crackling Lance of Disintegration	3
+creepingfrost	Creeping Frost	3
+creepingfrostaltx	Creeping Frost of Floes	3
+cremation	Cremation	2
+cremationaltx	Cremation of Exhuming	2
+cremationalty	Cremation of the Volcano	2
+crushingfist	Crushing Fist	1
+cyclone	Cyclone	2
+cyclonealtx	Cyclone of Tumult	2
+darkpact	Dark Bargain	3
+darkpactaltx	Dark Bargain of Trarthus	3
+dash	Dash	2
+decoytotem	Decoy Totem	1
+defiancebanner	Defiance Banner	1
+desecrate	Desecrate	2
+despair	Despair	3
+destructivelink	Destructive Link	3
+determination	Determination	1
+detonatedead	Detonate Dead	2
+detonatedeadaltx	Detonate Dead of Scavenging	2
+detonatedeadalty	Detonate Dead of Chain Reaction	2
+devouringtotem	Devouring Totem	1
+discharge	Discharge	3
+dischargealtx	Discharge of Misery	3
+discipline	Discipline	3
+divineblast	Divine Blast	1
+divineblastaltx	Divine Blast of Radiance	1
+divineire	Divine Ire	3
+divineirealtx	Divine Ire of Holy Lightning	3
+divineirealty	Divine Ire of Disintegration	3
+divineretribution	Divine Retribution	3
+dominatingblow	Dominating Blow	1
+dominatingblowaltx	Dominating Blow of Inspiring	1
+doublestrike	Double Strike	2
+doublestrikealtx	Double Strike of Impaling	2
+doublestrikealty	Double Strike of Momentum	2
+dreadbanner	Dread Banner	1
+dualstrike	Dual Strike	2
+dualstrikealtx	Dual Strike of Ambidexterity	2
+earthquake	Earthquake	1
+earthquakealtx	Earthquake of Amplification	1
+earthshatter	Earthshatter	1
+earthshatteraltx	Earthshatter of Fragility	1
+earthshatteralty	Earthshatter of Prominence	1
+elementalhit	Elemental Hit	2
+elementalhitaltx	Elemental Hit of the Spectrum	2
+elementalweakness	Elemental Weakness	3
+enduringcry	Enduring Cry	1
+energyblade	Energy Blade	3
+enfeeble	Enfeeble	3
+ensnaringarrow	Ensnaring Arrow	2
+essencedrain	Essence Drain	3
+essencedrainaltx	Essence Drain of Desperation	3
+essencedrainalty	Essence Drain of Wickedness	3
+etherealknives	Ethereal Knives	2
+etherealknivesaltx	Ethereal Knives of Lingering Blades	2
+etherealknivesalty	Ethereal Knives of the Massacre	2
+eviscerate	Eviscerate	1
+explosivearrow	Explosive Arrow	2
+explosiveconcoction	Explosive Concoction	2
+explosiveconcoctionaltx	Explosive Concoction of Destruction	2
+explosivetrap	Explosive Trap	2
+explosivetrapaltx	Explosive Trap of Shrapnel	2
+explosivetrapalty	Explosive Trap of Magnitude	2
+exsanguinate	Exsanguinate	1
+exsanguinatealtx	Exsanguinate of Transmission	1
+eyeofwinter	Eye of Winter	3
+eyeofwinteraltx	Eye of Winter of Finality	3
+eyeofwinteralty	Eye of Winter of Transience	3
+fireball	Fireball	3
+fireballaltx	Fireball of Radiation	3
+firestorm	Firestorm	3
+firestormaltx	Firestorm of Meteors	3
+firestormalty	Firestorm of Pelting	3
+firetrap	Fire Trap	2
+firetrapaltx	Fire Trap of Blasting	2
+flameblast	Flameblast	3
+flameblastaltx	Flameblast of Celerity	3
+flameblastalty	Flameblast of Contraction	3
+flamedash	Flame Dash	3
+flamedashalty	Flame Dash of Return	3
+flamelink	Flame Link	1
+flamesurge	Flame Surge	3
+flamesurgealtx	Flame Surge of Combusting	3
+flamethrowertrap	Flamethrower Trap	2
+flamethrowertrapaltx	Flamethrower Trap of Stability	2
+flamewall	Flame Wall	3
+flammability	Flammability	3
+fleshandstone	Flesh and Stone	1
+fleshoffering	Flesh Offering	3
+flickerstrike	Flicker Strike	2
+flickerstrikealtx	Flicker Strike of Power	2
+forbiddenrite	Forbidden Rite	3
+forbiddenritealtx	Forbidden Rite of Soul Sacrifice	3
+freezingpulse	Freezing Pulse	3
+frenzy	Frenzy	2
+frenzyaltx	Frenzy of Onslaught	2
+frostbite	Frostbite	3
+frostblades	Frost Blades	2
+frostbladesaltx	Frost Blades of Katabasis	2
+frostblink	Frostblink	3
+frostblinkaltx	Frostblink of Wintry Blast	3
+frostbolt	Frostbolt	3
+frostbomb	Frost Bomb	3
+frostbombaltx	Frost Bomb of Instability	3
+frostbombalty	Frost Bomb of Forthcoming	3
+frostshield	Frost Shield	3
+frostwall	Frost Wall	3
+frozenlegion	Frozen Legion	1
+frozenlegionaltx	Frozen Legion of Rallying	1
+galvanicarrow	Galvanic Arrow	2
+galvanicarrowaltx	Galvanic Arrow of Energy	2
+galvanicarrowalty	Galvanic Arrow of Surging	2
+galvanicfield	Galvanic Field	3
+galvanicfieldaltx	Galvanic Field of Intensity	3
+gemdetonatemines	Detonate Mines	4
+generalscry	General's Cry	1
+glacialcascade	Glacial Cascade	3
+glacialcascadealtx	Glacial Cascade of the Fissure	3
+glacialhammer	Glacial Hammer	1
+glacialhammeraltx	Glacial Hammer of Shattering	1
+glacialshieldswipe	Glacial Shield Swipe	2
+grace	Grace	2
+groundslam	Ground Slam	1
+groundslamaltx	Ground Slam of Earthshaking	1
+haste	Haste	2
+hatred	Hatred	2
+heavystrike	Heavy Strike	1
+heavystrikealty	Heavy Strike of Trarthus	1
+heraldofagony	Herald of Agony	2
+heraldofash	Herald of Ash	1
+heraldofice	Herald of Ice	2
+heraldofpurity	Herald of Purity	1
+heraldofthunder	Herald of Thunder	3
+hexblast	Hexblast	3
+hexblastaltx	Hexblast of Contradiction	3
+hexblastalty	Hexblast of Havoc	3
+holyflametotem	Holy Flame Totem	1
+holyflametotemaltx	Holy Flame Totem of Ire	1
+holyhammers	Holy Hammers	1
+holyhammersaltx	Holy Hammers of Spirals	1
+holystrike	Holy Strike	1
+hydrosphere	Hydrosphere	3
+icecrash	Ice Crash	1
+icecrashaltx	Ice Crash of Cadence	1
+icenova	Ice Nova	3
+icenovaaltx	Ice Nova of Frostbolts	3
+icenovaalty	Ice Nova of Deep Freeze	3
+iceshot	Ice Shot	2
+iceshotaltx	Ice Shot of Penetration	2
+icespear	Ice Spear	3
+icespearaltx	Ice Spear of Splitting	3
+icetrap	Ice Trap	2
+icetrapaltx	Ice Trap of Hollowness	2
+iciclemine	Icicle Mine	3
+icicleminealtx	Icicle Mine of Fanning	3
+icicleminealty	Icicle Mine of Sabotage	3
+immortalcall	Immortal Call	1
+incinerate	Incinerate	3
+incineratealtx	Incinerate of Expanse	3
+incineratealty	Incinerate of Venting	3
+infernalblow	Infernal Blow	1
+infernalblowaltx	Infernal Blow of Immolation	1
+infernalcry	Infernal Cry	1
+intimidatingcry	Intimidating Cry	1
+intuitivelink	Intuitive Link	2
+kineticblast	Kinetic Blast	3
+kineticblastaltx	Kinetic Blast of Clustering	3
+kineticbolt	Kinetic Bolt	3
+kineticboltaltx	Kinetic Bolt of Fragmentation	3
+kineticfusillade	Kinetic Fusillade	3
+kineticfusilladealtx	Kinetic Fusillade of Detonation	3
+kineticrain	Kinetic Rain	3
+kineticrainaltx	Kinetic Rain of Impact	3
+lacerate	Lacerate	2
+laceratealtx	Lacerate of Butchering	2
+laceratealty	Lacerate of Haemorrhage	2
+lancingsteel	Lancing Steel	2
+lancingsteelaltx	Lancing Steel of Spraying	2
+leapslam	Leap Slam	1
+leapslamaltx	Leap Slam of Groundbreaking	1
+lightningarrow	Lightning Arrow	2
+lightningarrowaltx	Lightning Arrow of Electrocution	2
+lightningconduit	Lightning Conduit	3
+lightningconduitaltx	Lightning Conduit of the Heavens	3
+lightningspiretrap	Lightning Spire Trap	3
+lightningspiretrapaltx	Lightning Spire Trap of Zapping	3
+lightningspiretrapalty	Lightning Spire Trap of Overloading	3
+lightningstrike	Lightning Strike	2
+lightningstrikealtx	Lightning Strike of Arcing	2
+lightningtendrils	Lightning Tendrils	3
+lightningtendrilsaltx	Lightning Tendrils of Eccentricity	3
+lightningtendrilsalty	Lightning Tendrils of Escalation	3
+lightningtrap	Lightning Trap	3
+lightningtrapaltx	Lightning Trap of Sparking	3
+lightningwarp	Lightning Warp	3
+malevolence	Malevolence	3
+manabond	Manabond	3
+manainfusedstaff	Mana-Infused Staff	3
+mirrorarrow	Mirror Arrow	2
+mirrorarrowaltx	Mirror Arrow of Bombarding Clones	2
+mirrorarrowalty	Mirror Arrow of Prismatic Clones	2
+moltenshell	Molten Shell	1
+moltenstrike	Molten Strike	1
+moltenstrikealtx	Molten Strike of the Zenith	1
+orbofstorms	Orb of Storms	3
+orbofstormsaltx	Orb of Storms of Squalls	3
+pactofbeidat	Pact of Beidat	4
+pactofghorr	Pact of Ghorr	4
+pactofktash	Pact of K'Tash	4
+pactoflycia	Pact of Lycia	4
+penancebrand	Penance Brand	3
+penancebrandaltx	Penance Brand of Dissipation	3
+penancebrandalty	Penance Brand of Conduction	3
+perforate	Perforate	1
+perforatealtx	Perforate of Duality	1
+perforatealty	Perforate of Bloodshed	1
+pestilentstrike	Pestilent Strike	2
+petrifiedblood	Petrified Blood	1
+phaserun	Phase Run	2
+plaguebearer	Plague Bearer	2
+poachersmark	Poacher's Mark	2
+poisonousconcoction	Poisonous Concoction	2
+poisonousconcoctionaltx	Poisonous Concoction of Bouncing	2
+portal	Portal	4
+powersiphon	Power Siphon	3
+powersiphonaltx	Power Siphon of the Archmage	3
+precision	Precision	2
+pride	Pride	1
+protectivelink	Protective Link	1
+puncture	Puncture	2
+puncturealtx	Puncture of Shanking	2
+punishment	Punishment	1
+purifyingflame	Purifying Flame	3
+purifyingflamealtx	Purifying Flame of Revelations	3
+purityofelements	Purity of Elements	3
+purityoffire	Purity of Fire	1
+purityofice	Purity of Ice	2
+purityoflightning	Purity of Lightning	3
+pyroclastmine	Pyroclast Mine	3
+pyroclastminealtx	Pyroclast Mine of Sabotage	3
+quickguard	Steelskin	1
+quickstephardmode	Quickstep	4
+ragevortex	Rage Vortex	1
+ragevortexaltx	Rage Vortex of Berserking	1
+rainofarrows	Rain of Arrows	2
+rainofarrowsaltx	Rain of Arrows of Artillery	2
+rainofarrowsalty	Rain of Arrows of Saturation	2
+raisespectre	Raise Spectre	3
+raisespectrealtx	Raise Spectre of Transience	3
+raisezombie	Raise Zombie	3
+raisezombiealtx	Raise Zombie of Slamming	3
+raisezombiealty	Raise Zombie of Falling	3
+rallyingcry	Rallying Cry	1
+reap	Reap	1
+reapaltx	Reap of Butchery	1
+reave	Reave	2
+reavealtx	Reave of Refraction	2
+rejuvenationtotem	Rejuvenation Totem	1
+righteousfire	Righteous Fire	3
+righteousfirealtx	Righteous Fire of Arcane Devotion	3
+rollingmagma	Rolling Magma	3
+scorchingray	Scorching Ray	3
+scorchingrayaltx	Scorching Ray of Immolation	3
+scourgearrow	Scourge Arrow	2
+scourgearrowaltx	Scourge Arrow of Menace	2
+searingbond	Searing Bond	1
+searingbondaltx	Searing Bond of Detonation	1
+seismiccry	Seismic Cry	1
+seismictrap	Seismic Trap	2
+seismictrapaltx	Seismic Trap of Swells	2
+shatteringsteel	Shattering Steel	2
+shatteringsteelaltx	Shattering Steel of Ammunition	2
+shieldcharge	Shield Charge	1
+shieldcrush	Shield Crush	1
+shieldcrushaltx	Shield Crush of the Chieftain	1
+shieldoflight	Shield of Light	1
+shocknova	Shock Nova	3
+shocknovaaltx	Shock Nova of Procession	3
+shockwavetotem	Shockwave Totem	1
+shockwavetotemaltx	Shockwave Totem of Authority	1
+shrapnelballista	Shrapnel Ballista	2
+shrapnelballistaaltx	Shrapnel Ballista of Steel	2
+siegeballista	Siege Ballista	2
+siegeballistaaltx	Siege Ballista of Splintering	2
+siegeballistaalty	Siege Ballista of Trarthus	2
+sigilofpower	Sigil of Power	3
+siphoningtrap	Siphoning Trap	3
+siphoningtrapaltx	Siphoning Trap of Pain	3
+smite	Smite	1
+smitealtx	Smite of Divine Judgement	1
+smokemine	Smoke Mine	2
+snipe	Snipe	2
+snipersmark	Sniper's Mark	2
+somaticshell	Somatic Shell	3
+soullink	Soul Link	3
+soulrend	Soulrend	3
+soulrendaltx	Soulrend of Reaping	3
+soulrendalty	Soulrend of the Spiral	3
+spark	Spark	3
+sparkaltx	Spark of the Nova	3
+sparkalty	Spark of Unpredictability	3
+spectralhelix	Spectral Helix	2
+spectralhelixalty	Spectral Helix of Trarthus	2
+spectralshieldthrow	Spectral Shield Throw	2
+spectralshieldthrowaltx	Spectral Shield Throw of Shattering	2
+spectralshieldthrowalty	Spectral Shield Throw of Trarthus	2
+spectralthrow	Spectral Throw	2
+spectralthrowaltx	Spectral Throw of Materialising	2
+spectralthrowalty	Spectral Throw of Trarthus	2
+spellslinger	Spellslinger	3
+spiritoffering	Spirit Offering	3
+splitarrow	Split Arrow	2
+splitarrowaltx	Split Arrow of Splitting	2
+splittingsteel	Splitting Steel	2
+splittingsteelaltx	Splitting Steel of Ammunition	2
+staticstrike	Static Strike	1
+staticstrikealtx	Static Strike of Gathering Lightning	1
+stormbind	Stormbind	3
+stormbindaltx	Stormbind of Teleportation	3
+stormblastmine	Stormblast Mine	3
+stormbrand	Storm Brand	3
+stormbrandaltx	Storm Brand of Indecision	3
+stormburst	Storm Burst	3
+stormburstaltx	Storm Burst of Repulsion	3
+stormcall	Storm Call	3
+stormcallaltx	Storm Call of Trarthus	3
+stormrain	Storm Rain	2
+stormrainaltx	Storm Rain of the Conduit	2
+stormrainalty	Storm Rain of the Fence	2
+summoncarriongolem	Summon Carrion Golem	3
+summoncarriongolemaltx	Summon Carrion Golem of Hordes	3
+summoncarriongolemalty	Summon Carrion Golem of Scavenging	3
+summonchaosgolem	Summon Chaos Golem	3
+summonchaosgolemaltx	Summon Chaos Golem of Hordes	3
+summonchaosgolemalty	Summon Chaos Golem of the Maelström	3
+summonflamegolem	Summon Flame Golem	1
+summonflamegolemaltx	Summon Flame Golem of Hordes	1
+summonflamegolemalty	Summon Flame Golem of the Meteor	1
+summonholyrelic	Summon Holy Relic	3
+summonholyrelicaltx	Summon Holy Relic of Conviction	3
+summonicegolem	Summon Ice Golem	2
+summonicegolemaltx	Summon Ice Golem of Hordes	2
+summonicegolemalty	Summon Ice Golem of Shattering	2
+summonlightninggolem	Summon Lightning Golem	3
+summonlightninggolemaltx	Summon Lightning Golem of Hordes	3
+summonragingspirit	Summon Raging Spirit	3
+summonragingspiritaltx	Summon Raging Spirit of Enormity	3
+summonreaper	Summon Reaper	3
+summonreaperaltx	Summon Reaper of Revenants	3
+summonreaperalty	Summon Reaper of Eviscerating	3
+summonskeletons	Summon Skeletons	3
+summonskeletonsaltx	Summon Skeletons of Archers	3
+summonskeletonsalty	Summon Skeletons of Mages	3
+summonskitterbots	Summon Skitterbots	3
+summonstonegolem	Summon Stone Golem	1
+summonstonegolemaltx	Summon Stone Golem of Hordes	1
+summonstonegolemalty	Summon Stone Golem of Safeguarding	1
+sunder	Sunder	1
+sunderaltx	Sunder of Earthbreaking	1
+sunderalty	Sunder of Trarthus	1
+supportbonespire	Bonespire	1
+supportcrystalfall	Crystalfall	1
+supportfissure	Fissure	1
+supportflamewood	Flamewood	1
+supportfoulgrasp	Foulgrasp	3
+supportgreaterkineticinstability	Greater Kinetic Instability	3
+supporthextoad	Hextoad	3
+supporthiveborn	Hiveborn	3
+supportimpendingdoom	Impending Doom	3
+supportkineticinstability	Kinetic Instability	3
+supportlivinglightning	Living Lightning	3
+supportpredator	Predator	3
+supportprismaticburst	Prismatic Burst	3
+supportpyre	Pyre	1
+supportsacredwisps	Sacred Wisps	3
+supportshockwave	Shockwave	1
+supportvoidshockwave	Void Shockwave	1
+supportvoidstorm	Voidstorm	2
+supportwindburst	Windburst	2
+sweep	Holy Sweep	1
+sweepaltx	Holy Sweep of Hammerfalls	1
+swordstorm	Swordstorm	1
+tectonicslam	Tectonic Slam	1
+tectonicslamaltx	Tectonic Slam of Cataclysm	1
+tempestshield	Tempest Shield	3
+temporalchains	Temporal Chains	2
+temporalrift	Temporal Rift	2
+thunderstorm	Thunderstorm	2
+tornado	Tornado	2
+tornadoalty	Tornado of Elemental Turbulence	2
+tornadoshot	Tornado Shot	2
+tornadoshotaltx	Tornado Shot of Cloudburst	2
+toxicrain	Toxic Rain	2
+toxicrainaltx	Toxic Rain of Sporeburst	2
+toxicrainalty	Toxic Rain of Withering	2
+unearth	Unearth	2
+vaalabsolution	Vaal Absolution	1
+vaalanimateweapon	Vaal Animate Weapon	2
+vaalarc	Vaal Arc	3
+vaalarcticarmour	Vaal Arctic Armour	2
+vaalbladeflurry	Vaal Blade Flurry	2
+vaalbladevortex	Vaal Blade Vortex	2
+vaalblight	Vaal Blight	3
+vaalbreach	Vaal Breach	4
+vaalburningarrow	Vaal Burning Arrow	2
+vaalcausticarrow	Vaal Caustic Arrow	2
+vaalclarity	Vaal Clarity	3
+vaalcleave	Vaal Cleave	1
+vaalcoldsnap	Vaal Cold Snap	3
+vaalcyclone	Vaal Cyclone	2
+vaaldetonatedead	Vaal Detonate Dead	2
+vaaldiscipline	Vaal Discipline	3
+vaaldomination	Vaal Domination	1
+vaaldoublestrike	Vaal Double Strike	2
+vaalearthquake	Vaal Earthquake	1
+vaalfireball	Vaal Fireball	3
+vaalfirestorm	Vaal Firestorm	3
+vaalflameblast	Vaal Flameblast	3
+vaalflickerstrike	Vaal Flicker Strike	2
+vaalglacialhammer	Vaal Glacial Hammer	1
+vaalgrace	Vaal Grace	2
+vaalgroundslam	Vaal Ground Slam	1
+vaalhaste	Vaal Haste	2
+vaalicenova	Vaal Ice Nova	3
+vaaliceshot	Vaal Ice Shot	2
+vaalimmortalcall	Vaal Immortal Call	1
+vaalimpurityoffire	Vaal Impurity of Fire	1
+vaalimpurityofice	Vaal Impurity of Ice	2
+vaalimpurityoflightning	Vaal Impurity of Lightning	3
+vaallightningarrow	Vaal Lightning Arrow	2
+vaallightningstrike	Vaal Lightning Strike	2
+vaallightningtrap	Vaal Lightning Trap	3
+vaallightningwarpinstant	Vaal Lightning Warp	3
+vaalmoltenshell	Vaal Molten Shell	1
+vaalmoltenstrike	Vaal Molten Strike	1
+vaalpowersiphon	Vaal Power Siphon	3
+vaalrainofarrows	Vaal Rain of Arrows	2
+vaalreap	Vaal Reap	1
+vaalreave	Vaal Reave	2
+vaalrejuvenationtotem	Vaal Rejuvenation Totem	1
+vaalrighteousfire	Vaal Righteous Fire	3
+vaalsmite	Vaal Smite	1
+vaalspark	Vaal Spark	3
+vaalspectralthrow	Vaal Spectral Throw	2
+vaalstormcall	Vaal Storm Call	3
+vaalsummonskeletons	Vaal Summon Skeletons	3
+vaalvenomgyre	Vaal Venom Gyre	2
+vaalvolcanicfissure	Vaal Volcanic Fissure	1
+vampiriclink	Vampiric Link	2
+vengefulcry	Vengeful Cry	1
+venomgyre	Venom Gyre	2
+vigilantstrike	Vigilant Strike	1
+viperstrike	Viper Strike	2
+viperstrikealtx	Viper Strike of the Mamba	2
+vitality	Vitality	1
+voidsphere	Void Sphere	3
+voidspherealtx	Void Sphere of Rending	3
+volatiledead	Volatile Dead	2
+volatiledeadaltx	Volatile Dead of Confinement	2
+volatiledeadalty	Volatile Dead of Seething	2
+volcanicfissure	Volcanic Fissure	1
+volcanicfissurealtx	Volcanic Fissure of Snaking	1
+voltaxicburst	Voltaxic Burst	3
+vortex	Vortex	3
+vortexaltx	Vortex of Projection	3
+vulnerability	Vulnerability	1
+wallofforce	Wall of Force	3
+warbanner	War Banner	1
+warlordsmark	Warlord's Mark	1
+waveofconviction	Wave of Conviction	3
+waveofconvictionalty	Wave of Conviction of Trarthus	3
+whirlingblades	Whirling Blades	2
+wildstrike	Wild Strike	2
+wildstrikealtx	Wild Strike of Extremes	2
+winterorb	Winter Orb	3
+wintertidebrand	Wintertide Brand	3
+wither	Wither	3
+witheringstep	Withering Step	2
+wrath	Wrath	3
+zealotry	Zealotry	3

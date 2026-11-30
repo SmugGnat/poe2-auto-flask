@@ -258,6 +258,7 @@ pub fn run<P: GameAutomationPolicy>(
 
         session.begin_tick();
         let outcome = policy.tick(process, &mut session, config_manager.current(), started)?;
+        control.observe_buffs(session.observed_buff_names());
         match outcome {
             TickOutcome::Status(next) => {
                 failures.clear();

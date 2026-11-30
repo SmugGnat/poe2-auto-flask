@@ -29,6 +29,7 @@ binary. The AppImage bundles that same Windows application.
 | `config.rs`, `profiles.rs`, `file_watch.rs` | Configuration validation, global/profile persistence and file-change checks |
 | `bindings.rs`, `input.rs` | Shared INI/key parsing, Windows Documents lookup and input primitives |
 | `process.rs`, `entity.rs`, `platform.rs` | Windows process reads, named components and platform checks |
+| `rules.rs`, `rule_runtime.rs` | Profile rule schema, validation, observation and dispatch scheduling |
 | `telemetry.rs` | Independent presentation-only read session, outside automation |
 | `diagnostics.rs` | Read-only diagnostics and failure/CPU reporting |
 

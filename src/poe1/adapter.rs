@@ -6,7 +6,7 @@ use crate::area::AreaInfo;
 use crate::game_state::{GameStateReader, LiveVitals};
 use crate::process::Process;
 
-use super::buffs::{EffectCache, EffectsSnapshot};
+use super::buffs::{BoneOfferingEffects, EffectCache, EffectsSnapshot};
 use super::flasks::{FlaskCache, FlaskSnapshot};
 use super::movement::MotionCache;
 use super::nearby::{NearbyCache, NearbySnapshot};
@@ -26,6 +26,7 @@ pub struct Adapter {
     tick: TickSnapshot,
     flask_cache: FlaskCache,
     effect_cache: EffectCache,
+    offering_effects: BoneOfferingEffects,
     motion_cache: MotionCache,
     skill_cache: SkillCache,
     nearby_cache: NearbyCache,
@@ -38,6 +39,7 @@ impl Adapter {
             tick: TickSnapshot::default(),
             flask_cache: FlaskCache::default(),
             effect_cache: EffectCache::default(),
+            offering_effects: BoneOfferingEffects::default(),
             motion_cache: MotionCache::default(),
             skill_cache: SkillCache::default(),
             nearby_cache: NearbyCache::default(),
@@ -95,9 +97,27 @@ impl Adapter {
         self.skill_cache.sample_present(process, &self.probe)
     }
 
+    pub(crate) fn skill_ids(&mut self, process: &Process) -> io::Result<Vec<String>> {
+        self.skill_cache.sample_ids(process, &self.probe)
+    }
+
+    pub(crate) fn named_skills(
+        &mut self,
+        process: &Process,
+    ) -> io::Result<super::skills::NamedSkills> {
+        self.skill_cache.sample_named(process, &self.probe)
+    }
+
     /// Bypass the within-tick cache for a fresh pre-input buff check.
     pub fn verify_effects(&mut self, process: &Process) -> io::Result<EffectsSnapshot> {
         super::buffs::sample(process, &self.probe, &mut self.effect_cache)
+    }
+
+    pub(crate) fn stack_stats(
+        &self,
+        process: &Process,
+    ) -> io::Result<std::collections::BTreeMap<u32, i32>> {
+        super::buffs::read_stack_stats(process, &self.probe)
     }
 
     /// Bypass the within-tick cache before authorizing skill input.
@@ -121,6 +141,35 @@ impl Adapter {
         self.nearby_cache.sample_debug(process, &self.probe)
     }
 
+    pub(crate) fn owned_entities(
+        &self,
+        process: &Process,
+        buffs: super::offering::OwnedBuffRead,
+        sources: Option<&[u16]>,
+    ) -> io::Result<super::offering::OwnedEntities> {
+        super::offering::sample_owned(process, &self.probe, buffs, sources)
+    }
+
+    pub(crate) fn deployment_counts(
+        &self,
+        process: &Process,
+    ) -> io::Result<std::collections::BTreeMap<super::offering::Deployment, usize>> {
+        super::offering::deployment_counts(process, &self.probe)
+    }
+
+    pub(crate) fn deployment_skills(
+        &mut self,
+        process: &Process,
+        read_types: bool,
+    ) -> io::Result<Vec<super::skills::DeploymentSkill>> {
+        self.skill_cache
+            .sample_deployment_skills(process, &self.probe, read_types)
+    }
+
+    pub(crate) fn minion_bone_offering(&mut self, process: &Process) -> io::Result<bool> {
+        super::offering::bone_offering_active(process, &self.probe, &mut self.offering_effects)
+    }
+
     pub fn area(&mut self, process: &Process) -> io::Result<&AreaInfo> {
         if self.tick.area.is_none() {
             self.tick.area = Some(super::area::read(process, &self.probe)?);
@@ -139,6 +188,10 @@ impl Adapter {
         Ok(self.tick.flasks.as_ref().expect("PoE1 flasks just sampled"))
     }
 
+    pub(crate) fn verify_flasks(&mut self, process: &Process) -> io::Result<FlaskSnapshot> {
+        super::flasks::sample(process, &self.probe, &mut self.flask_cache)
+    }
+
     pub fn effects(&mut self, process: &Process) -> io::Result<&EffectsSnapshot> {
         if self.tick.effects.is_none() {
             self.tick.effects = Some(super::buffs::sample(
@@ -153,6 +206,10 @@ impl Adapter {
             .as_ref()
             .expect("PoE1 effects just sampled"))
     }
+
+    pub(crate) fn sampled_effects(&self) -> Option<&EffectsSnapshot> {
+        self.tick.effects.as_ref()
+    }
 }
 
 impl GameStateReader for Adapter {
@@ -162,6 +219,7 @@ impl GameStateReader for Adapter {
         self.begin_tick();
         self.flask_cache.clear();
         self.effect_cache.clear();
+        self.offering_effects = BoneOfferingEffects::default();
         self.motion_cache.clear();
         self.skill_cache.clear();
         self.nearby_cache.clear();

@@ -4,6 +4,7 @@ use std::io;
 use std::thread;
 use std::time::{Duration, Instant};
 
+use super::buffs::BONE_OFFERING_BUFF;
 use super::config::Poe1SkillsConfig;
 use super::movement::RUN_ANIMATION_ID;
 use super::skill_rules::{
@@ -20,7 +21,12 @@ const POLL_INTERVAL: Duration = Duration::from_millis(250);
 const REPORT_INTERVAL: Duration = Duration::from_secs(1);
 const CPU_REPORT_INTERVAL: Duration = Duration::from_secs(5);
 
-pub fn run(process: &Process, mut session: GameSession, nearby_debug: bool) -> io::Result<()> {
+pub fn run(
+    process: &Process,
+    mut session: GameSession,
+    nearby_debug: bool,
+    bone_offering_enabled: bool,
+) -> io::Result<()> {
     let debug_started = Instant::now();
     println!("Connected to Path of Exile 1 (read-only diagnostic mode).");
     if let Some(metadata) = session.poe1_player_metadata() {
@@ -168,6 +174,28 @@ pub fn run(process: &Process, mut session: GameSession, nearby_debug: bool) -> i
                     );
                     // All preset readiness comes from one shared Actor pass.
                     let skills = session.poe1_skills(process, &SkillId::ALL);
+                    if bone_offering_enabled {
+                        let player_buff = buffs
+                            .effects
+                            .iter()
+                            .any(|effect| effect.name == BONE_OFFERING_BUFF);
+                        let readiness = skills
+                            .as_ref()
+                            .map(|snapshot| snapshot[&SkillId::BoneOffering]);
+                        let minion_buff = match session.poe1_minion_bone_offering(process) {
+                            Ok(true) => "present".into(),
+                            Ok(false) => "absent".into(),
+                            Err(error) => format!("unavailable ({error})"),
+                        };
+                        println!(
+                            "  Bone Offering (read-only): player buff {} | minion buff {minion_buff} | skill {}",
+                            if player_buff { "present" } else { "absent" },
+                            match readiness {
+                                Ok(state) => format!("{state:?}"),
+                                Err(error) => format!("unavailable ({error})"),
+                            }
+                        );
+                    }
                     let skill = skills
                         .as_ref()
                         .map(|snapshot| snapshot[&SkillId::MoltenShell]);
