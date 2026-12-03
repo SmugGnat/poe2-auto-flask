@@ -25,11 +25,17 @@ The game still needs the configured automation shortcut (default F11).
    **Use Flask** targets a belt slot and uses its current in-game binding.
    Check the flask in that slot if you change your equipment. Set a minimum
    interval of 1,000 ms or longer for either action.
+   **Movement** defaults to **Any**, which allows the action regardless of
+   movement. **Running** requires a continuous run for the entered time in
+   milliseconds. Use `0` to act as soon as running is detected. **Not Running**
+   requires the running animation to be absent.
 4. Use **Dry Run** to validate the draft. A connected game also provides the
    readings for each condition and the action's readiness. The results window
    marks conditions as Pass, Fail or Unavailable. **Copy Report** copies the
    results and relevant reader details. Dry Run works while the UI is focused
    and sends no keys.
+   For a movement requirement, Dry Run shows the current animation state.
+   Continuous run time is tracked during automation.
 5. Turn on the rule and **Custom Rules**, then save the profile.
 
 Give each rule a name before saving. Save and Dry Run check unfinished

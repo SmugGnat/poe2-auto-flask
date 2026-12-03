@@ -60,9 +60,18 @@ impl RunTracker {
             self.reset();
             return true;
         }
+        self.running_for(animation_id, now)
+            .is_some_and(|duration| duration >= minimum)
+    }
+
+    pub(crate) fn running_for(
+        &mut self,
+        animation_id: Option<i32>,
+        now: Instant,
+    ) -> Option<Duration> {
         if animation_id != Some(RUN_ANIMATION_ID) {
             self.reset();
-            return false;
+            return None;
         }
 
         let gap_too_large = self.previous_sample_at.is_some_and(|previous| {
@@ -73,8 +82,7 @@ impl RunTracker {
             self.started_at = Some(now);
         }
         self.previous_sample_at = Some(now);
-        self.started_at
-            .is_some_and(|start| now.duration_since(start) >= minimum)
+        self.started_at.map(|start| now.duration_since(start))
     }
 }
 

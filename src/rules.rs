@@ -31,6 +31,7 @@ pub enum RuleField {
     Flask,
     Key,
     Interval,
+    MovementDuration,
     Target,
     EntitySkill,
     SourceSkill,
@@ -611,6 +612,30 @@ pub struct RuleAction {
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub key: String,
     pub interval_ms: u32,
+    #[serde(default, skip_serializing_if = "MovementGate::is_default")]
+    pub movement: MovementGate,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct MovementGate {
+    pub enabled: bool,
+    pub mode: MovementMode,
+    pub min_run_ms: u32,
+}
+
+impl MovementGate {
+    fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MovementMode {
+    #[default]
+    Moving,
+    NotMoving,
 }
 
 impl Default for RuleAction {
@@ -620,6 +645,7 @@ impl Default for RuleAction {
             skill: "BloodRage".into(),
             key: "Ctrl+T".into(),
             interval_ms: 1_000,
+            movement: MovementGate::default(),
         }
     }
 }
@@ -646,6 +672,12 @@ impl RuleAction {
             return Err((
                 RuleField::Interval,
                 "Minimum interval must be 1000–300000 ms".into(),
+            ));
+        }
+        if self.movement.min_run_ms == u32::MAX {
+            return Err((
+                RuleField::MovementDuration,
+                "Enter a valid minimum run time in milliseconds".into(),
             ));
         }
         self.binding()

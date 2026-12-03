@@ -174,22 +174,26 @@ impl GameAutomationPolicy for Policy {
 
     fn on_arm_change(&mut self, _armed: bool) {
         self.run_tracker.reset();
+        self.custom_rules.reset_movement();
         self.activation_guard.reset();
         self.rotation.reset();
     }
 
     fn on_inactive(&mut self) {
         self.run_tracker.reset();
+        self.custom_rules.reset_movement();
     }
 
     fn on_focus_lost(&mut self) {
         self.run_tracker.reset();
+        self.custom_rules.reset_movement();
     }
 
     fn after_refresh(&mut self) {
         self.activation_guard.reset();
         self.rotation.reset();
         self.run_tracker.reset();
+        self.custom_rules.reset_movement();
         self.flask_read_warning = false;
     }
 
@@ -219,10 +223,12 @@ impl GameAutomationPolicy for Policy {
         };
         if !state.area_allowed {
             self.run_tracker.reset();
+            self.custom_rules.reset_movement();
             return Ok(TickOutcome::Status("PAUSED (town or hideout)"));
         }
         if state.vitals.health.current <= 0 {
             self.run_tracker.reset();
+            self.custom_rules.reset_movement();
             return Ok(TickOutcome::Status("PAUSED (dead)"));
         }
 
@@ -239,7 +245,10 @@ impl GameAutomationPolicy for Policy {
         // Shared state readers run once per tick, regardless of which policy
         // requests a flask, a skill, or both.
         match state.chat(session, process) {
-            Ok(true) => return Ok(TickOutcome::Status("PAUSED (chat or focus)")),
+            Ok(true) => {
+                self.custom_rules.reset_movement();
+                return Ok(TickOutcome::Status("PAUSED (chat or focus)"));
+            }
             Ok(false) => {}
             Err(error) => return Ok(TickOutcome::RefreshFailed(error.to_string())),
         }
@@ -248,6 +257,7 @@ impl GameAutomationPolicy for Policy {
             Err(error) => return Ok(TickOutcome::RefreshFailed(error.to_string())),
         };
         if blocks_grace_period(effects) {
+            self.custom_rules.reset_movement();
             return Ok(TickOutcome::Status("ENABLED"));
         }
 
@@ -357,10 +367,17 @@ impl GameAutomationPolicy for Policy {
             Err(error) => return Ok(TickOutcome::RefreshFailed(error.to_string())),
         };
         if preflight.chat || preflight.vitals.health.current <= 0 {
+            self.custom_rules.reset_movement();
             return Ok(TickOutcome::Status("PAUSED (chat or focus)"));
         }
         if blocks_grace_period(&preflight.effects) {
+            self.custom_rules.reset_movement();
             return Ok(TickOutcome::Status("ENABLED"));
+        }
+        // Keep tracking on ticks where built-in actions take priority.
+        if self.custom_rules.needs_movement() {
+            self.custom_rules
+                .sample_movement(state.animation(session, process).ok(), started);
         }
 
         if let Some(candidate) = flask {
@@ -470,7 +487,10 @@ impl Policy {
             ));
         };
         match session.poe1_chat_active(process) {
-            Ok(true) => return Ok(TickOutcome::Status("PAUSED (chat or focus)")),
+            Ok(true) => {
+                self.custom_rules.reset_movement();
+                return Ok(TickOutcome::Status("PAUSED (chat or focus)"));
+            }
             Ok(false) => {}
             Err(error) => return Ok(TickOutcome::RefreshFailed(error.to_string())),
         }
@@ -478,6 +498,10 @@ impl Policy {
             Ok(area) => area.clone(),
             Err(error) => return Ok(TickOutcome::RefreshFailed(error.to_string())),
         };
+        if self.custom_rules.needs_movement() {
+            self.custom_rules
+                .sample_movement(session.poe1_animation(process).ok(), started);
+        }
         let reserved: Vec<_> = flask_keys
             .iter()
             .copied()

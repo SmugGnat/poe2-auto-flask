@@ -162,6 +162,7 @@ impl BackendControl {
         });
     }
 
+    #[cfg(any(windows, test))]
     pub(crate) fn observe_buffs<'a>(&mut self, effects: impl Iterator<Item = (&'a str, bool)>) {
         if self.is_supervised() {
             for (name, stackable) in effects {

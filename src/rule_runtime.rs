@@ -13,6 +13,7 @@ use crate::poe1::{
     activation::ActivationGuard,
     buffs::{fortification_count, stack_stat_id, Effect, EffectsSnapshot, EXERTED_ATTACKS_BUFF},
     flasks::{FlaskSnapshot, FLASK_SLOT_COUNT},
+    movement::{RunTracker, RUN_ANIMATION_ID, SAMPLE_MAX_GAP},
     nearby::NearbySnapshot,
     offering::{Deployment, OwnedBuffRead, OwnedEntities},
     skills::{DeploymentSkill, NamedSkills, SkillReadiness},
@@ -20,7 +21,8 @@ use crate::poe1::{
 };
 use crate::process::Process;
 use crate::rules::{
-    stack_buff_id, Branch, Condition, Field, Match, RuleSettings, FORTIFICATION_BUFF,
+    stack_buff_id, Branch, Condition, Field, Match, MovementGate, MovementMode, RuleSettings,
+    FORTIFICATION_BUFF,
 };
 use crate::session::GameSession;
 
@@ -29,6 +31,9 @@ pub(crate) struct RuleRuntime {
     settings: RuleSettings,
     keys: Vec<Vec<Option<KeyBinding>>>,
     last_dispatch: BTreeMap<u32, Instant>,
+    needs_movement: bool,
+    run_tracker: RunTracker,
+    movement: Option<MovementSample>,
 }
 
 impl RuleRuntime {
@@ -39,6 +44,7 @@ impl RuleRuntime {
     ) -> io::Result<()> {
         if profile_switched {
             self.last_dispatch.clear();
+            self.reset_movement();
         }
         if self.settings == *settings {
             return Ok(());
@@ -57,7 +63,35 @@ impl RuleRuntime {
             .retain(|id, _| settings.rules.iter().any(|rule| rule.id == *id));
         self.settings = settings.clone();
         self.keys = keys;
+        self.needs_movement = settings.enabled
+            && settings
+                .rules
+                .iter()
+                .filter(|rule| rule.enabled)
+                .any(|rule| {
+                    rule.branches
+                        .iter()
+                        .any(|branch| branch.action.movement.enabled)
+                });
+        self.reset_movement();
         Ok(())
+    }
+
+    pub(crate) fn needs_movement(&self) -> bool {
+        self.needs_movement
+    }
+
+    pub(crate) fn sample_movement(&mut self, animation: Option<i32>, now: Instant) {
+        let running_for = self.run_tracker.running_for(animation, now);
+        self.movement = animation.map(|id| MovementSample {
+            running: id == RUN_ANIMATION_ID,
+            running_for,
+        });
+    }
+
+    pub(crate) fn reset_movement(&mut self) {
+        self.run_tracker.reset();
+        self.movement = None;
     }
 
     pub(crate) fn active(&self) -> bool {
@@ -112,6 +146,7 @@ impl RuleRuntime {
                         || key.is_some_and(|key| {
                             reserved.contains(&key) || !skill_allowed(&branch.action.skill)
                         })
+                        || movement_matches(branch.action.movement, self.movement) != Match::Yes
                         || branch.evaluate(|condition| observation.read(condition)) != Match::Yes
                     {
                         return None;
@@ -143,47 +178,65 @@ impl RuleRuntime {
         let Some((id, name, branch, action)) = candidate else {
             return Ok(None);
         };
-        let result = dispatch(process, action, || {
-            let vitals = session.poe1_verify_vitals(process)?;
-            if vitals.health.current <= 0 || session.poe1_chat_active(process)? {
-                return Ok(None);
-            }
-            let effects = session.poe1_verify_effects(process)?;
-            if crate::poe1::decision::blocks_grace_period(&effects) {
-                return Ok(None);
-            }
-            let active = match action.kind {
-                ActionKind::Flask { slot } => effects.slots_active[slot],
-                ActionKind::Skill => false,
-            };
-            let mut fresh = Observation::new(game, process, session, vitals, area);
-            fresh.effects = Some(Some(effects));
-            if branch.evaluate(|condition| fresh.read(condition)) != Match::Yes
-                || (action.kind == ActionKind::Skill
-                    && fresh.readiness(&branch.action.skill) != Some(SkillReadiness::Usable))
-            {
-                return Ok(None);
-            }
-            let flasks = if let ActionKind::Flask { slot } = action.kind {
-                let flasks = fresh.session.poe1_verify_flasks(process)?;
-                if flask_blocker(&flasks, slot, active).is_some() {
+        let result =
+            dispatch(process, action, || {
+                let vitals = session.poe1_verify_vitals(process)?;
+                if vitals.health.current <= 0 || session.poe1_chat_active(process)? {
                     return Ok(None);
                 }
-                Some(flasks)
-            } else {
-                None
-            };
-            // An optional reader may span a transition or keyboard action.
-            let final_vitals = fresh.session.poe1_verify_vitals(process)?;
-            if final_vitals.health.current <= 0 || fresh.session.poe1_chat_active(process)? {
-                return Ok(None);
-            }
-            fresh.vitals = final_vitals;
-            Ok(
-                (branch.evaluate(|condition| fresh.read(condition)) == Match::Yes)
-                    .then_some((final_vitals, flasks)),
-            )
-        });
+                let effects = session.poe1_verify_effects(process)?;
+                if crate::poe1::decision::blocks_grace_period(&effects) {
+                    return Ok(None);
+                }
+                let active = match action.kind {
+                    ActionKind::Flask { slot } => effects.slots_active[slot],
+                    ActionKind::Skill => false,
+                };
+                let mut fresh = Observation::new(game, process, session, vitals, area);
+                fresh.effects = Some(Some(effects));
+                if branch.evaluate(|condition| fresh.read(condition)) != Match::Yes
+                    || (action.kind == ActionKind::Skill
+                        && fresh.readiness(&branch.action.skill) != Some(SkillReadiness::Usable))
+                {
+                    return Ok(None);
+                }
+                let flasks = if let ActionKind::Flask { slot } = action.kind {
+                    let flasks = fresh.session.poe1_verify_flasks(process)?;
+                    if flask_blocker(&flasks, slot, active).is_some() {
+                        return Ok(None);
+                    }
+                    Some(flasks)
+                } else {
+                    None
+                };
+                // An optional reader may span a transition or keyboard action.
+                let final_vitals = fresh.session.poe1_verify_vitals(process)?;
+                if final_vitals.health.current <= 0 || fresh.session.poe1_chat_active(process)? {
+                    return Ok(None);
+                }
+                fresh.vitals = final_vitals;
+                if branch.evaluate(|condition| fresh.read(condition)) != Match::Yes {
+                    return Ok(None);
+                }
+                if branch.action.movement.enabled {
+                    let running_for = self
+                        .movement
+                        .filter(|_| now.elapsed() <= SAMPLE_MAX_GAP)
+                        .and_then(|sample| sample.running_for);
+                    let movement = fresh.session.poe1_verify_animation(process).ok().map(|id| {
+                        MovementSample {
+                            running: id == RUN_ANIMATION_ID,
+                            running_for,
+                        }
+                    });
+                    if movement_matches(branch.action.movement, movement) != Match::Yes {
+                        self.run_tracker.reset();
+                        self.movement = None;
+                        return Ok(None);
+                    }
+                }
+                Ok(Some((final_vitals, flasks)))
+            });
         if matches!(result, Err(DispatchError::Input(_))) {
             // Input failures may represent partial delivery. Delay the retry.
             self.last_dispatch.insert(id, Instant::now());
@@ -214,6 +267,37 @@ impl RuleRuntime {
                 }
             }
         }
+    }
+}
+
+#[derive(Clone, Copy)]
+struct MovementSample {
+    running: bool,
+    running_for: Option<Duration>,
+}
+
+fn movement_matches(gate: MovementGate, sample: Option<MovementSample>) -> Match {
+    if !gate.enabled {
+        return Match::Yes;
+    }
+    let Some(sample) = sample else {
+        return Match::Unavailable;
+    };
+    match gate.mode {
+        MovementMode::NotMoving if !sample.running => Match::Yes,
+        MovementMode::Moving if sample.running => {
+            if gate.min_run_ms == 0 {
+                return Match::Yes;
+            }
+            match sample.running_for {
+                Some(elapsed) if elapsed >= Duration::from_millis(u64::from(gate.min_run_ms)) => {
+                    Match::Yes
+                }
+                Some(_) => Match::No,
+                None => Match::Unavailable,
+            }
+        }
+        _ => Match::No,
     }
 }
 
@@ -750,6 +834,7 @@ pub enum RuleInspection {
         conditions: Vec<Vec<Option<f64>>>,
         outcome: Match,
         readiness: Option<SkillReadiness>,
+        movement: Option<MovementInspection>,
         flask: Option<FlaskInspection>,
         deployments: Option<String>,
         counters: Option<String>,
@@ -758,6 +843,12 @@ pub enum RuleInspection {
     Buffs(Option<Vec<String>>),
     Skills(Option<Vec<String>>),
     Flasks(Option<Vec<String>>),
+}
+
+#[derive(Debug)]
+pub struct MovementInspection {
+    pub running: Option<bool>,
+    pub outcome: Match,
 }
 
 #[derive(Debug)]
@@ -913,6 +1004,21 @@ pub(crate) fn inspect(
         })
         .collect();
     let outcome = branch.evaluate(|condition| sample.read(condition));
+    let gate = branch.action.movement;
+    let movement = gate.enabled.then(|| {
+        let observation = sample
+            .session
+            .poe1_animation(process)
+            .ok()
+            .map(|id| MovementSample {
+                running: id == RUN_ANIMATION_ID,
+                running_for: None,
+            });
+        MovementInspection {
+            running: observation.map(|sample| sample.running),
+            outcome: movement_matches(gate, observation),
+        }
+    });
     let flask = branch
         .action
         .flask_slot
@@ -979,6 +1085,7 @@ pub(crate) fn inspect(
         conditions,
         outcome,
         readiness,
+        movement,
         flask,
         deployments,
         counters: counter_details(branch, &mut sample),
@@ -1163,6 +1270,34 @@ mod tests {
     use crate::poe1::buffs::EffectCounter;
     use crate::poe1::flasks::FlaskSlot;
     use crate::poe1::recovery::RecoveryKind;
+
+    #[test]
+    fn movement_gate_requires_continuous_running_or_a_confirmed_non_run_animation() {
+        let now = Instant::now();
+        let mut runtime = RuleRuntime::default();
+        let gate = MovementGate {
+            enabled: true,
+            min_run_ms: 200,
+            ..MovementGate::default()
+        };
+        let stationary = MovementGate {
+            mode: MovementMode::NotMoving,
+            ..gate
+        };
+        assert_eq!(movement_matches(MovementGate::default(), None), Match::Yes);
+        assert_eq!(movement_matches(stationary, None), Match::Unavailable);
+        runtime.sample_movement(Some(RUN_ANIMATION_ID), now);
+        assert_eq!(movement_matches(gate, runtime.movement), Match::No);
+        assert_eq!(movement_matches(stationary, runtime.movement), Match::No);
+        runtime.sample_movement(Some(RUN_ANIMATION_ID), now + Duration::from_millis(200));
+        assert_eq!(movement_matches(gate, runtime.movement), Match::Yes);
+        runtime.sample_movement(Some(0), now + Duration::from_millis(300));
+        assert_eq!(movement_matches(stationary, runtime.movement), Match::Yes);
+        runtime.sample_movement(Some(RUN_ANIMATION_ID), now + Duration::from_millis(400));
+        assert_eq!(movement_matches(gate, runtime.movement), Match::No);
+        runtime.reset_movement();
+        assert_eq!(movement_matches(gate, runtime.movement), Match::Unavailable);
+    }
 
     #[test]
     fn flask_actions_require_a_usable_slot_with_confirmed_charges() {

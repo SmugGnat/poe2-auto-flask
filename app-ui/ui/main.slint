@@ -1217,6 +1217,7 @@ component DryRunBadge inherits Rectangle {
 export struct RulePanel {
     rule-index: int,
     flask-slot: int,
+    movement-mode: int,
     focus-name: bool,
     blocks: [string],
     block-index: int,
@@ -1301,6 +1302,7 @@ export component AppWindow inherits Window {
     in-out property <string> rule-target-id;
     in-out property <string> rule-radius;
     in-out property <string> rule-interval;
+    in-out property <string> rule-run-duration;
     in property <[CatalogEntry]> rule-buffs;
     in property <[CatalogEntry]> rule-stackable-buffs;
     in property <[CatalogEntry]> rule-entity-buffs;
@@ -1335,7 +1337,7 @@ export component AppWindow inherits Window {
             if (root.editing-rule && root.presentation-active) {
                 if (root.rule-error-field == "name") {
                     page-scroll.content-y = 0px;
-                } else if (root.rule-error-field == "skill" || root.rule-error-field == "flask" || root.rule-error-field == "key" || root.rule-error-field == "interval") {
+                } else if (root.rule-error-field == "skill" || root.rule-error-field == "flask" || root.rule-error-field == "key" || root.rule-error-field == "interval" || root.rule-error-field == "movement-duration") {
                     page-scroll.content-y = min(0px, page-scroll.visible-height - page-scroll.content-height);
                 } else if (root.rule-error-field != "") {
                     root.rule-condition-error-revision += 1;
@@ -2464,6 +2466,33 @@ if root.editing-rule: VerticalBox {
                 accessibility-name: "Rule Keybind";
                 invalid: root.rule-error-field == "key";
                 captured(value) => { root.rule-edit("key", value); }
+            }
+        }
+        Separator {}
+        HorizontalLayout {
+            height: 40px;
+            spacing: 8px;
+            cross-axis-alignment: center;
+            Text { text: "Movement"; color: #cfd0d5; font-size: 13px; }
+            Rectangle { horizontal-stretch: 1; }
+            SelectField {
+                width: 122px;
+                min-popup-width: 142px;
+                entries: ["Any", "Running", "Not Running"];
+                current-index: root.rule-panel.movement-mode;
+                viewport-height: root.height;
+                viewport-width: root.width;
+                accessibility-name: "Movement Mode";
+                selected(index) => { root.rule-select("movement-mode", index); }
+            }
+            if root.rule-panel.movement-mode == 1: FieldInput {
+                width: 93px;
+                numeric: true;
+                text <=> root.rule-run-duration;
+                unit: "ms";
+                accessibility-name: "Minimum Run Time";
+                invalid: root.rule-error-field == "movement-duration";
+                text-edited(value) => { root.rule-edit("movement-duration", value); }
             }
         }
         Separator {}

@@ -143,6 +143,7 @@ fn key_is_down(vk: u16) -> bool {
 }
 
 /// The Win32 Ctrl state includes either side of the keyboard.
+#[cfg(windows)]
 pub(crate) fn control_is_down() -> bool {
     key_is_down(VK_CONTROL)
 }

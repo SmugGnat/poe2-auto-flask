@@ -13,9 +13,9 @@ use poe2_auto_flask::rule_runtime::{
     check_flask_keys, InspectionRequest, OwnedBuffInspection, RuleInspection, KNOWN_WARCRIES,
 };
 use poe2_auto_flask::rules::{
-    stack_buff_id, Branch, Condition, Evaluator, Field, Group, Match, MatchMode, Rule, RuleField,
-    RuleFieldError, RuleSettings, FORTIFICATION_BUFF, MAX_CONDITIONS, MAX_FLASK_SLOT, MAX_GROUPS,
-    MAX_RULES,
+    stack_buff_id, Branch, Condition, Evaluator, Field, Group, Match, MatchMode, MovementMode,
+    Rule, RuleField, RuleFieldError, RuleSettings, FORTIFICATION_BUFF, MAX_CONDITIONS,
+    MAX_FLASK_SLOT, MAX_GROUPS, MAX_RULES,
 };
 use slint::{ComponentHandle, Model, ModelRc, SharedString, VecModel};
 
@@ -591,6 +591,13 @@ fn render(editor: &Editor, ui: &AppWindow) {
         panel.skill_gem = gem;
         panel.key = branch.action.key.as_str().into();
         panel.flask_slot = i32::from(branch.action.flask_slot.unwrap_or(0));
+        let gate = &branch.action.movement;
+        panel.movement_mode = match (gate.enabled, gate.mode) {
+            (false, _) => 0,
+            (true, MovementMode::Moving) => 1,
+            (true, MovementMode::NotMoving) => 2,
+        };
+        ui.set_rule_run_duration(number(branch.action.movement.min_run_ms));
         ui.set_rule_interval(number(branch.action.interval_ms));
         if let Some(condition) = branch
             .groups
@@ -688,6 +695,7 @@ fn field_name(field: RuleField) -> &'static str {
         RuleField::Flask => "flask",
         RuleField::Key => "key",
         RuleField::Interval => "interval",
+        RuleField::MovementDuration => "movement-duration",
         RuleField::Target => "target",
         RuleField::EntitySkill => "entity-skill",
         RuleField::SourceSkill => "source-skill",
@@ -904,7 +912,7 @@ pub(super) fn bind(ui: &AppWindow, editor: &Rc<RefCell<Editor>>) {
                 };
                 rule.name = value.to_string();
             }
-            "skill" | "key" | "interval" => {
+            "skill" | "key" | "interval" | "movement-duration" => {
                 let Some(branch) = cursor.branch_mut(draft) else {
                     return;
                 };
@@ -922,6 +930,9 @@ pub(super) fn bind(ui: &AppWindow, editor: &Rc<RefCell<Editor>>) {
                             .rule
                             .and_then(|index| draft.rules.get(index))
                             .map(|rule| rule.id);
+                    }
+                    "movement-duration" => {
+                        branch.action.movement.min_run_ms = value.parse().unwrap_or(u32::MAX);
                     }
                     _ => branch.action.interval_ms = value.parse().unwrap_or(u32::MAX),
                 }
@@ -1127,6 +1138,20 @@ pub(super) fn bind(ui: &AppWindow, editor: &Rc<RefCell<Editor>>) {
             "flask-slot" if index < ui.get_rule_flask_slots().row_count() => {
                 if let Some(branch) = cursor.branch_mut(draft) {
                     branch.action.flask_slot = Some(index as u8 + 1);
+                }
+            }
+            "movement-mode" if index < 3 => {
+                if let Some(branch) = cursor.branch_mut(draft) {
+                    let gate = &mut branch.action.movement;
+                    gate.enabled = index != 0;
+                    match index {
+                        1 => gate.mode = MovementMode::Moving,
+                        2 => gate.mode = MovementMode::NotMoving,
+                        _ => {}
+                    }
+                    if index != 1 && gate.min_run_ms == u32::MAX {
+                        gate.min_run_ms = 0;
+                    }
                 }
             }
             _ => {
@@ -1464,12 +1489,13 @@ fn show_result(
             conditions,
             outcome,
             readiness,
+            movement,
             flask,
             deployments,
             counters,
             entity_buffs,
         }) => {
-            let (action, ready) = if let Some(flask) = flask {
+            let (mut action, ready) = if let Some(flask) = flask {
                 let mut action = format!("Use {} · {}", flask.label, flask.status);
                 if let Some(binding) = flask.binding {
                     action.push_str(&format!("\nGame binding  {}", binding.label()));
@@ -1495,11 +1521,34 @@ fn show_result(
                     readiness == Some(SkillReadiness::Usable),
                 )
             };
-            let summary = match (outcome, ready) {
-                (Match::Yes, true) => "Conditions match · Action ready",
-                (Match::Yes, false) => "Conditions match · Action unavailable",
-                (Match::No, _) => "Conditions do not match",
-                (Match::Unavailable, _) => "Required observation unavailable",
+            let movement_result = movement.as_ref().map_or(Match::Yes, |check| check.outcome);
+            if let Some(check) = movement {
+                let gate = branch.action.movement;
+                let requirement = match gate.mode {
+                    MovementMode::NotMoving => "Not Running".into(),
+                    MovementMode::Moving if gate.min_run_ms == 0 => "Running".into(),
+                    MovementMode::Moving => format!("Running for {} ms", gate.min_run_ms),
+                };
+                let observation = match check.running {
+                    Some(true) if gate.min_run_ms > 0 && gate.mode == MovementMode::Moving => {
+                        "running, duration tracked during automation"
+                    }
+                    Some(true) => "running",
+                    Some(false) => "not running",
+                    None => "animation unavailable",
+                };
+                let (result, _) = dry_run_match(check.outcome);
+                action.push_str(&format!(
+                    "\nMovement · {requirement} · {result} ({observation})"
+                ));
+            }
+            let summary = match (outcome, movement_result, ready) {
+                (Match::Yes, Match::No, _) => "Conditions match · Movement requirement not met",
+                (Match::Yes, Match::Unavailable, _) => "Conditions match · Movement unavailable",
+                (Match::Yes, Match::Yes, true) => "Conditions match · Action ready",
+                (Match::Yes, Match::Yes, false) => "Conditions match · Action unavailable",
+                (Match::No, _, _) => "Conditions do not match",
+                (Match::Unavailable, _, _) => "Required observation unavailable",
             };
             let mut report = format!(
                 "Dry Run · {} · {}\n{summary}\n\nAction\n{action}",
@@ -1590,11 +1639,13 @@ fn show_result(
             }
             feedback(ui, "", false);
             ui.set_dry_run_summary(summary.into());
-            ui.set_dry_run_state(if outcome == Match::Yes && !ready {
-                0
-            } else {
-                dry_run_match(outcome).1
-            });
+            ui.set_dry_run_state(
+                if outcome == Match::Yes && (!ready || movement_result != Match::Yes) {
+                    0
+                } else {
+                    dry_run_match(outcome).1
+                },
+            );
             ui.set_dry_run_action(action.into());
             ui.set_dry_run_groups(model(groups));
             ui.set_dry_run_diagnostics(diagnostics.into());
@@ -1692,6 +1743,32 @@ mod tests {
         click("Flask Slot");
         click("Flask 3");
         assert_eq!(ui.get_rule_panel().flask_slot, 3);
+        assert_eq!(ui.get_rule_panel().movement_mode, 0);
+        click("Movement Mode");
+        click("Running");
+        assert_eq!(ui.get_rule_panel().movement_mode, 1);
+        assert_eq!(ui.get_rule_run_duration(), "0");
+        ui.invoke_rule_edit("movement-duration".into(), "750".into());
+        click("Movement Mode");
+        click("Not Running");
+        assert_eq!(ui.get_rule_panel().movement_mode, 2);
+        assert!(
+            ElementHandle::find_by_accessible_label(&ui, "Minimum Run Time")
+                .next()
+                .is_none()
+        );
+        click("Movement Mode");
+        click("Any");
+        assert_eq!(ui.get_rule_panel().movement_mode, 0);
+        assert!(
+            !editor.borrow().edit.config.custom_rules.rules[0].branches[0]
+                .action
+                .movement
+                .enabled
+        );
+        click("Movement Mode");
+        click("Running");
+        assert_eq!(ui.get_rule_run_duration(), "750");
         assert!(ElementHandle::find_by_accessible_label(&ui, "Rule Keybind")
             .next()
             .is_none());
@@ -1706,6 +1783,9 @@ mod tests {
         let mut branch = saved.edit.config.custom_rules.rules[0].branches[0].clone();
         assert_eq!(branch.action.flask_slot, Some(3));
         assert_eq!(branch.action.binding().unwrap(), None);
+        assert!(branch.action.movement.enabled);
+        assert_eq!(branch.action.movement.mode, MovementMode::Moving);
+        assert_eq!(branch.action.movement.min_run_ms, 750);
         branch.groups[0].conditions.push(Condition {
             field: Field::OwnedEntityBuff,
             id: "offering_defensive".into(),
@@ -1724,6 +1804,7 @@ mod tests {
                 conditions: vec![vec![Some(20.0), Some(1.0)]],
                 outcome: Match::No,
                 readiness: None,
+                movement: None,
                 flask: Some(FlaskInspection {
                     label: "Flask 3 · Granite".into(),
                     status: "Not enough charges",

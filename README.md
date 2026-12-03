@@ -29,6 +29,12 @@ it; change the shortcut in **Settings → Enable / Disable Key**. Automation
 pauses when the game loses focus, in towns, while dead or when required game
 state cannot be validated. Hideouts are blocked unless enabled in Settings.
 
+## Version 1.1.1
+
+PoE1 custom rule actions can require continuous running for a set time or
+require the character to be out of the running animation. **Movement**
+defaults to **Any**, so existing rules keep working without changes.
+
 ## Version 1.1.0
 
 - Build custom rules with condition groups and either a skill or a flask

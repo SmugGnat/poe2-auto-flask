@@ -1,7 +1,9 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
 // Slint runs on the main thread. The shared Rust backend owns automation.
 
-use std::cell::{Cell, RefCell};
+#[cfg(windows)]
+use std::cell::Cell;
+use std::cell::RefCell;
 use std::env;
 use std::fs;
 use std::io;
@@ -15,6 +17,7 @@ use slint::{
 };
 
 use poe2_auto_flask::launch::LaunchOptions;
+#[cfg(any(windows, test))]
 use poe2_auto_flask::runtime::{BackendStatus, Connection};
 use poe2_auto_flask::{config, game, input, poe1, profiles};
 #[cfg(windows)]
@@ -223,6 +226,7 @@ fn bind_window_events(ui: &AppWindow, presentation: Rc<Presentation>) {
                     desktop::repaint(ui.window());
                     ui.set_dirty_settings(presentation.editor.borrow().is_dirty(&ui));
                 }
+                #[cfg(windows)]
                 WindowEvent::Focused(false) => {
                     let weak = ui.as_weak();
                     let activity = presentation.clone();
@@ -323,6 +327,7 @@ struct Editor {
     binding_owner: Option<rules_ui::BindingOwner>,
     #[cfg(windows)]
     rule_preview: rules_ui::Preview,
+    #[cfg(any(windows, test))]
     backend_status: Option<BackendStatus>,
     store: ProfileStore,
     game: Game,
@@ -353,6 +358,7 @@ impl Editor {
             binding_owner: None,
             #[cfg(windows)]
             rule_preview: rules_ui::Preview::default(),
+            #[cfg(any(windows, test))]
             backend_status: None,
             store,
             game,
@@ -371,6 +377,7 @@ impl Editor {
         Ok(editor)
     }
 
+    #[cfg(any(windows, test))]
     fn update_backend_state(&mut self, ui: &AppWindow) {
         if !ui.window().is_visible()
             || ui
@@ -612,11 +619,12 @@ impl Editor {
 
     fn snapshot(&self, ui: &AppWindow) -> io::Result<Config> {
         let draft = self.collect_draft(ui)?;
-        if let Err(error) = draft.validate() {
-            #[cfg(windows)]
+        let validation = draft.validate();
+        #[cfg(windows)]
+        if validation.is_err() {
             rules_ui::check_edited_binding(&draft, self.binding_owner.as_ref())?;
-            return Err(error);
         }
+        validation?;
         Ok(draft)
     }
 
@@ -1120,6 +1128,7 @@ fn status(ui: &AppWindow, value: impl AsRef<str>) {
 }
 
 // Keep standard tooltips compact enough to fit beside the sidebar status.
+#[cfg(any(windows, test))]
 fn status_tooltip(text: &str) -> slint::StyledText {
     let mut lines = Vec::new();
     for paragraph in text.lines() {
@@ -1462,15 +1471,14 @@ struct Presentation {
 }
 
 impl Presentation {
+    #[cfg(windows)]
     fn game_focused(&self, ui: &AppWindow) {
-        #[cfg(windows)]
         let pid = self
             .editor
             .borrow()
             .backend_status
             .as_ref()
             .and_then(|s| s.process_id);
-        #[cfg(windows)]
         if let Some(pid) = pid {
             if desktop::lower_below_fullscreen_game(ui.window(), pid) {
                 self.set_active(ui, false);
@@ -1630,6 +1638,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
 
     bind_profile_editor(&window, &editor);
     let presentation = start_editor_refresh(&window, &editor);
+    #[cfg(windows)]
     {
         let activity = presentation.clone();
         let weak = window.as_weak();
