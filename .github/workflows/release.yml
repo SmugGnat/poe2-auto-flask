@@ -298,20 +298,28 @@ jobs:
           - Windows x64 executable and Linux x86-64 AppImage
           EOF
           else
-            release_pr_body=$(gh api \
+            release_summary=$(gh api \
               "repos/$GITHUB_REPOSITORY/commits/$RELEASE_SHA/pulls" \
               --jq 'map(select(.merged_at != null and .base.ref == "main")) | first | .body // ""')
 
-            if [[ -n "$release_pr_body" ]]; then
-              first_line=$(printf '%s\n' "$release_pr_body" | head -n 1)
+            if [[ -n "$release_summary" ]]; then
+              first_line=$(printf '%s\n' "$release_summary" | head -n 1)
               if [[ "$first_line" == "Prepare $RELEASE_TAG." ]]; then
-                release_pr_body=$(printf '%s\n' "$release_pr_body" | tail -n +2 | sed '/./,$!d')
+                release_summary=$(printf '%s\n' "$release_summary" | tail -n +2 | sed '/./,$!d')
               fi
+            else
+              release_summary=$(awk -v heading="## Version ${RELEASE_TAG#v}" '
+                $0 == heading { found = 1; next }
+                found && /^## / { exit }
+                found { print }
+              ' README.md | sed '/./,$!d')
+            fi
 
+            if [[ -n "$release_summary" ]]; then
               {
                 echo '## Highlights'
                 echo
-                printf '%s\n' "$release_pr_body"
+                printf '%s\n' "$release_summary"
                 echo
                 printf '**Full Changelog**: https://github.com/%s/compare/%s...%s\n' \
                   "$GITHUB_REPOSITORY" "$previous_tag" "$RELEASE_TAG"

@@ -29,6 +29,10 @@ it; change the shortcut in **Settings → Enable / Disable Key**. Automation
 pauses when the game loses focus, in towns, while dead or when required game
 state cannot be validated. Hideouts are blocked unless enabled in Settings.
 
+## Version 1.1.2
+
+- Update PoE2 offsets.
+
 ## Version 1.1.1
 
 PoE1 custom rule actions can require continuous running for a set time or

@@ -44,7 +44,7 @@ pub(super) const GAME_STATE_SLOT_COUNT: usize = 12;
 
 // Primary offsets are validated before use. Narrow fallback searches tolerate minor layout drift.
 pub(super) const IN_GAME_STATE_AREA_INSTANCE: usize = 0x2A0;
-pub(super) const AREA_INSTANCE_LOCAL_PLAYER: usize = 0x5D0;
+pub(super) const AREA_INSTANCE_LOCAL_PLAYER: usize = 0x5D8;
 
 pub(super) const ENTITY_DETAILS_PTR: usize = 0x08;
 pub(super) const ENTITY_DETAILS_NAME: usize = 0x08;
@@ -66,7 +66,7 @@ pub(super) mod area {
     pub(crate) const WORLD_DATA_SEARCH_END: usize = 0x390;
     pub(crate) const WORLD_DATA_SEARCH_STEP: usize = 8;
     pub(crate) const WORLD_DATA_AREA_DETAILS: usize = 0x98;
-    pub(crate) const WORLD_AREA_DETAILS_ROW: usize = 0x98;
+    pub(crate) const WORLD_AREA_DETAILS_ROW: usize = 0xA0;
     pub(crate) const AREA_ROW_ID_PTR: usize = 0x00;
     pub(crate) const AREA_ROW_NAME_PTR: usize = 0x08;
     pub(crate) const AREA_ROW_ACT: usize = 0x10;
