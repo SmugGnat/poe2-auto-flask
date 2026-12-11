@@ -2,21 +2,23 @@ use std::io;
 use std::thread;
 use std::time::{Duration, Instant};
 
-use super::area::resolve_area_info;
-use super::buffs::{
-    resolve_flask_lock_probe, resolve_flask_probe, sample_flask_effects, sample_flask_locks,
-    FlaskLockProbe, FlaskLocks, FlaskProbe,
-};
-use super::flasks::{
-    resolve_flask_inventory_probe, sample_flask_charges, FlaskChargeSnapshot, FlaskInventoryProbe,
-};
-use super::{refresh, sample_vitals, Probe};
 use crate::area::AreaInfo;
 use crate::config::Config;
 use crate::game_state::{LiveVitals, VitalPool};
 use crate::process::Process;
 
+use super::area::resolve_area_info;
+use super::buffs::{
+    resolve_flask_lock_probe, resolve_flask_probe, sample_flask_effects, sample_flask_locks,
+    EffectsSnapshot, FlaskLockProbe, FlaskLocks, FlaskProbe,
+};
+use super::flasks::{
+    resolve_flask_inventory_probe, sample_flask_charges, FlaskChargeSnapshot, FlaskInventoryProbe,
+};
+use super::{refresh, sample_vitals, Probe};
+
 const DEBUG_POLL_INTERVAL: Duration = Duration::from_millis(250);
+const RULE_READ_INTERVAL: Duration = Duration::from_millis(750);
 
 struct DebugRuntime {
     vitals: Probe,
@@ -78,9 +80,19 @@ pub fn run(
 
     let mut previous: Option<DebugSnapshot> = None;
     let mut refresh_notice_shown = false;
+    let mut next_rule_read = Instant::now();
+    let mut previous_rule_read = String::new();
 
     loop {
         let tick_started = Instant::now();
+        if tick_started >= next_rule_read {
+            next_rule_read = tick_started + RULE_READ_INTERVAL;
+            let report = rule_reader_report(process, &runtime.vitals);
+            if report != previous_rule_read {
+                println!("{report}");
+                previous_rule_read = report;
+            }
+        }
 
         let sample = sample_vitals(process, &runtime.vitals).and_then(|vitals| {
             let locks = sample_flask_locks(process, &mut runtime.locks)?;
@@ -99,7 +111,7 @@ pub fn run(
                     mana_charges: charge_pair(charges, 1),
                     status_effect_count: effects.status_effect_count,
                     candidates: effects
-                        .raw
+                        .effects
                         .iter()
                         .filter_map(|effect| {
                             if effect.source_entity_id != Some(runtime.raw_flasks.player_id) {
@@ -166,6 +178,79 @@ pub fn run(
             thread::sleep(DEBUG_POLL_INTERVAL - elapsed);
         }
     }
+}
+
+fn rule_reader_report(process: &Process, probe: &Probe) -> String {
+    use super::{buffs, entities, skills, stats};
+
+    let report = |reading: io::Result<String>| {
+        reading.unwrap_or_else(|error| format!("Unavailable ({error})"))
+    };
+    let rage = report(stats::debug_rage(process, probe));
+    let nearby = report(entities::nearby(process, probe).map(|sample| sample.report()));
+    let effects = buffs::player_effects(process, probe);
+    let effect_details = match &effects {
+        Ok(EffectsSnapshot {
+            status_effect_count,
+            effects: raw,
+        }) => {
+            let names = raw
+                .iter()
+                .take(64)
+                .filter_map(|effect| {
+                    let name = effect.definition_name.as_deref()?;
+                    Some(match effect.charges {
+                        Some(count) if count > 0 => format!("{name} × {count}"),
+                        _ => name.to_owned(),
+                    })
+                })
+                .collect::<Vec<_>>();
+            format!(
+                "{} / {status_effect_count} named · {}",
+                raw.len(),
+                names.join(", ")
+            )
+        }
+        Err(error) => format!("Unavailable ({error})"),
+    };
+    let skills = report(skills::skills(process, probe).map(|skills| {
+        skills
+            .names()
+            .iter()
+            .filter_map(|id| {
+                let combo = super::requirements::read(process, probe, &skills, id)
+                    .ok()?
+                    .combo
+                    .ok()?;
+                let current = combo.current?;
+                let required = match combo.required {
+                    Ok(Some(points)) => format!("{points} required"),
+                    Ok(None) => "requirement unavailable".into(),
+                    Err(error) => format!("requirement unavailable ({error})"),
+                };
+                Some(format!(
+                    "{}\n  {id} Combo · {current} current / {required}",
+                    skills.reader_details(id)
+                ))
+            })
+            .collect::<Vec<_>>()
+            .join(
+                "
+  ",
+            )
+    }));
+    format!(
+        "PoE2 Rule Readers
+  {rage}
+  {nearby}
+  Buffs · {effect_details}
+  Combo · {}",
+        if skills.is_empty() {
+            "No Combo skills identified"
+        } else {
+            &skills
+        }
+    )
 }
 
 fn print_debug_header(

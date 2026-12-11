@@ -1,11 +1,12 @@
 //! Regression tests for the PoE1 activation module.
-use super::*;
 use crate::config::Config;
 use crate::game_state::VitalPool;
 use crate::poe1::decision::choose_action;
 use crate::poe1::flasks::FlaskSlot;
 use crate::poe1::recovery::RecoveryKind;
 use crate::poe1::types::UniqueFlask;
+
+use super::*;
 
 fn slot(kind: FlaskType, charges: i32) -> Option<FlaskSlot> {
     Some(FlaskSlot {

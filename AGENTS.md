@@ -88,6 +88,9 @@ through the native launcher in the selected game's active Proton environment.
 
 ## Style
 
+Follow `docs/DEVELOPMENT.md` for module ownership, formatting, error handling
+and test placement across all three crates.
+
 Prefer straightforward Rust, small dependencies and concise public wording.
 Avoid unnecessary abstractions, background services and continuously running
 presentation work.

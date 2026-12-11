@@ -379,7 +379,7 @@ component StatusBadge inherits Rectangle {
     }
 }
 
-export struct CatalogEntry { id: string, label: string, gem: int, observed: bool, seen: bool }
+export struct CatalogEntry { id: string, label: string, gem: int, observed: bool, seen: bool, hotbar: bool }
 
 // Compact, selected-item-aware popup. Placement is clamped inside the
 // application window rather than blindly forcing the popup upward.
@@ -632,8 +632,10 @@ component SelectField inherits Rectangle {
                                 }
                                 Rectangle { horizontal-stretch: 1; background: transparent; }
                                 if root.editable && root.catalog-entries[index].id != "": StatusBadge {
-                                    label: root.catalog-entries[index].observed ? "Active" : root.catalog-entries[index].seen ? "Seen" : "Known";
-                                    muted: !root.catalog-entries[index].observed;
+                                    label: root.catalog-entries[index].hotbar ? "Hotbar" :
+                                        root.catalog-entries[index].observed ? "Active" : root.catalog-entries[index].seen ? "Seen" : "Known";
+                                    positive: root.catalog-entries[index].hotbar;
+                                    muted: !root.catalog-entries[index].observed && !self.positive;
                                 }
                                 if !root.editable && root.current-index == index: Path {
                                     width: 12px; height: 10px;
@@ -1094,10 +1096,13 @@ component MenuOption inherits Rectangle {
     in property <string> label;
     in property <image> icon;
     in property <bool> danger: false;
+    in property <bool> keyboard-selected: false;
+    out property <bool> hovered: option-hit.has-hover;
     callback selected();
     height: 36px;
     border-radius: 6px;
-    background: option-hit.has-hover ? (root.danger ? #4a2d32 : #36383d) : transparent;
+    background: root.hovered || root.keyboard-selected
+        ? (root.danger ? #4a2d32 : #36383d) : transparent;
     Text { x: 12px; text: root.label;
         color: root.danger ? #fa9399 : #e2e2e6; font-size: 13px;
         vertical-alignment: center; }
@@ -1241,6 +1246,10 @@ export struct RulePanel {
     buff-stacks: bool,
     is-exerted: bool,
     uses-remaining: bool,
+    combo: bool,
+    ammo: bool,
+    glory: bool,
+    monster-power: bool,
     source-skill-label: string,
     source-skill-gem: int,
     is-nearby: bool,
@@ -1256,7 +1265,7 @@ export struct RulePanel {
 
 export component AppWindow inherits Window {
     title: "Auto Flask";
-    icon: @image-url("icon.png");
+    icon: @image-url("icons/brand.svg");
     preferred-width: 780px;
     preferred-height: 552px;
     min-width: 710px;
@@ -1311,6 +1320,10 @@ export component AppWindow inherits Window {
     in property <[CatalogEntry]> rule-skills;
     in property <[CatalogEntry]> rule-warcries;
     in property <[CatalogEntry]> rule-stored-use-skills;
+    in property <[CatalogEntry]> rule-combo-skills;
+    in property <[CatalogEntry]> rule-ammo-skills;
+    in property <[CatalogEntry]> rule-glory-skills;
+    in property <[CatalogEntry]> rule-monster-power-skills;
     in property <[string]> rule-flask-slots;
     in-out property <bool> dry-run-open;
     in property <string> dry-run-summary;
@@ -1352,7 +1365,6 @@ export component AppWindow inherits Window {
                 min(0px, page-scroll.visible-height - page-scroll.content-height), 0px);
         }
     }
-    in property <string> rule-capability;
     callback rule-edit(string, string);
     callback rule-select(string, int);
     callback rule-target(string, int);
@@ -1432,6 +1444,8 @@ export component AppWindow inherits Window {
     in-out property <[string]> utility-names: [];
     in-out property <[bool]> utility-enabled-entries: [];
     in-out property <string> automation-key: "F11";
+    in property <[string]> ui-scale-choices: [];
+    in property <int> ui-scale-index: 0;
     in-out property <int> utility-index: 0;
     in-out property <bool> utility-enabled: false;
     in-out property <bool> utility-nearby: false;
@@ -1564,6 +1578,7 @@ export component AppWindow inherits Window {
     callback discard-settings();
     callback save-global();
     callback save-automation-key(string);
+    callback save-ui-scale(int);
     callback close-window();
     callback minimize-window();
     callback quit-app();
@@ -1737,7 +1752,7 @@ export component AppWindow inherits Window {
                         Rectangle {
                             width: 20px; background: transparent;
                             Image {
-                                source: @image-url("icon.png");
+                                source: @image-url("icons/brand.svg");
                                 x: 1px;
                                 y: (parent.height - 18px) / 2;
                                 width: 18px; height: 18px;
@@ -2108,7 +2123,7 @@ if root.page == 4 && !root.editing-rule: VerticalBox {
             if row.enabled: StatusBadge {
                 label: "Enabled";
                 positive: true;
-                muted: !root.rule-profile-enabled || root.game-index != 0;
+                muted: !root.rule-profile-enabled;
             }
             TinyAction {
                 edit: true;
@@ -2161,12 +2176,6 @@ if root.editing-rule: VerticalBox {
                 toggled => { root.rule-target("toggle", root.rule-panel.rule-index); }
             }
         }
-    }
-    if root.rule-capability != "": Text {
-        text: root.rule-capability;
-        color: #a9aab2;
-        font-size: 12px;
-        wrap: word-wrap;
     }
     if root.rule-panel.blocks.length > 1: SelectField {
         viewport-height: root.height;
@@ -2318,12 +2327,20 @@ if root.editing-rule: VerticalBox {
                                 invalid: root.rule-error-field == "target";
                                 catalog: root.rule-panel.is-exerted ? root.rule-warcries :
                                     root.rule-panel.uses-remaining ? root.rule-stored-use-skills :
+                                    root.rule-panel.combo ? root.rule-combo-skills :
+                                    root.rule-panel.ammo ? root.rule-ammo-skills :
+                                    root.rule-panel.glory ? root.rule-glory-skills :
+                                    root.rule-panel.monster-power ? root.rule-monster-power-skills :
                                     root.rule-panel.buff-stacks ? root.rule-stackable-buffs :
                                     root.rule-panel.id-kind == 3 ? root.rule-skills :
                                     root.rule-panel.id-kind == 2 ? root.rule-entity-buffs : root.rule-buffs;
                                 refresh-entries => {
                                     root.rule-command(root.rule-panel.is-exerted ? "warcries" :
                                         root.rule-panel.uses-remaining ? "stored-use-skills" :
+                                        root.rule-panel.combo ? "combo-skills" :
+                                        root.rule-panel.ammo ? "ammo-skills" :
+                                        root.rule-panel.glory ? "glory-skills" :
+                                        root.rule-panel.monster-power ? "monster-power-skills" :
                                         root.rule-panel.buff-stacks ? "stackable-buffs" :
                                         root.rule-panel.id-kind == 3 ? "skills" :
                                         root.rule-panel.id-kind == 2 ? "entity-buffs" : "buffs");
@@ -2478,7 +2495,7 @@ if root.editing-rule: VerticalBox {
             SelectField {
                 width: 122px;
                 min-popup-width: 142px;
-                entries: ["Any", "Running", "Not Running"];
+                entries: ["Any", "Running", "Idle"];
                 current-index: root.rule-panel.movement-mode;
                 viewport-height: root.height;
                 viewport-width: root.width;
@@ -2988,6 +3005,27 @@ if root.page == 3: VerticalBox {
     }
     SectionHeading { text: "Window"; separated: true; }
     SectionCard {
+        HorizontalLayout {
+            height: 43px;
+            spacing: 9px;
+            cross-axis-alignment: center;
+            VerticalLayout {
+                spacing: 2px;
+                Text { text: "UI Scale"; color: #ececf0; font-size: 13px; }
+                Text { text: "Applies after restart"; color: #a0a2aa; font-size: 11px; }
+            }
+            Rectangle { horizontal-stretch: 1; }
+            SelectField {
+                width: 98px;
+                entries: root.ui-scale-choices;
+                current-index: root.ui-scale-index;
+                viewport-width: root.width;
+                viewport-height: root.height;
+                accessibility-name: "UI Scale";
+                selected(index) => { root.save-ui-scale(index); }
+            }
+        }
+        Separator {}
         ToggleRow {
             label: "Close to Tray";
             checked <=> root.hide-on-close;
@@ -3180,8 +3218,71 @@ if root.page == 3: VerticalBox {
     }
 }
 
+export component TrayMenu inherits Window {
+    title: "Auto Flask tray menu";
+    width: 180px;
+    height: 131px;
+    no-frame: true;
+    always-on-top: true;
+    background: #262627;
+    default-font-family: "Inter Variable";
+    default-font-weight: 400;
+    out property <float> corner-fraction: 16px / root.width;
+    private property <int> selection: -1;
+    callback prepare();
+    callback dismiss();
+    callback chosen(int);
+    prepare => {
+        root.selection = -1;
+        keys.focus();
+    }
+    forward-focus: keys;
+    keys := FocusScope {
+        capture-key-pressed(event) => {
+            if (event.text == Key.Escape) {
+                root.dismiss();
+                accept
+            } else if (event.text == Key.DownArrow) {
+                root.selection = mod(root.selection + 1, 3);
+                accept
+            } else if (event.text == Key.UpArrow) {
+                root.selection = root.selection < 0 ? 2 : mod(root.selection + 2, 3);
+                accept
+            } else if (event.text == Key.Return || event.text == Key.Space) {
+                root.chosen(max(0, root.selection));
+                accept
+            } else {
+                reject
+            }
+        }
+        Rectangle {
+            border-radius: 8px;
+            border-width: 1px;
+            border-color: #3d3e43;
+            VerticalLayout {
+                padding: 5px;
+                spacing: 4px;
+                for label[index] in ["Open", "Settings", "Quit"]: VerticalLayout {
+                    spacing: 4px;
+                    if index == 2: Separator {}
+                    MenuOption {
+                        label: label;
+                        icon: index == 0 ? @image-url("icons/open.svg") :
+                            index == 1 ? @image-url("icons/settings.svg") : @image-url("icons/quit.svg");
+                        keyboard-selected: index == root.selection;
+                        changed hovered => {
+                            if (self.hovered) { root.selection = -1; }
+                        }
+                        selected => { root.chosen(index); }
+                    }
+                }
+            }
+        }
+    }
+}
+
 export component AppTray inherits SystemTrayIcon {
-    icon: @image-url("icon.png");
+    icon: @image-url("icons/brand.svg");
     tooltip: "Auto Flask";
     title: "Auto Flask";
     callback restore-window();

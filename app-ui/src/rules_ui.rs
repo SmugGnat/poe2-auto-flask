@@ -8,9 +8,9 @@ use std::sync::{
 };
 
 use poe2_auto_flask::game::Game;
-use poe2_auto_flask::poe1::skills::SkillReadiness;
 use poe2_auto_flask::rule_runtime::{
-    check_flask_keys, InspectionRequest, OwnedBuffInspection, RuleInspection, KNOWN_WARCRIES,
+    check_flask_keys, InspectionRequest, MovementState, OwnedBuffInspection, RuleInspection,
+    SkillReadiness, KNOWN_WARCRIES,
 };
 use poe2_auto_flask::rules::{
     stack_buff_id, Branch, Condition, Evaluator, Field, Group, Match, MatchMode, MovementMode,
@@ -24,6 +24,8 @@ use crate::{
     AppWindow, CatalogEntry, DryRunGroup, DryRunRow, Editor, GameColors, RuleCatalog,
     RuleCondition, RuleGroup, RulePanel, RuleRow,
 };
+
+mod inspection;
 
 const KNOWN_BUFFS: &[&str] = &[
     "bleeding",
@@ -81,7 +83,18 @@ struct Kind {
     fields: &'static [Field],
     modes: &'static [&'static str],
 }
-const KINDS: [Kind; 10] = [
+
+impl Kind {
+    fn mode_label(&self, game: Game, mode: usize) -> &'static str {
+        if game == Game::Poe2 && self.fields[mode] == Field::SkillUsesRemaining {
+            "Cooldown Uses"
+        } else {
+            self.modes[mode]
+        }
+    }
+}
+
+const KINDS: [Kind; 12] = [
     Kind {
         label: "Life",
         fields: &[Field::LifePercent, Field::Life],
@@ -96,6 +109,16 @@ const KINDS: [Kind; 10] = [
         label: "Shield",
         fields: &[Field::ShieldPercent, Field::Shield],
         modes: &["Percent", "Points"],
+    },
+    Kind {
+        label: "Runic Ward",
+        fields: &[Field::Ward, Field::WardPercent],
+        modes: &["Points", "Percent"],
+    },
+    Kind {
+        label: "Rage",
+        fields: &[Field::Rage],
+        modes: &[],
     },
     Kind {
         label: "Buff",
@@ -123,8 +146,20 @@ const KINDS: [Kind; 10] = [
             Field::SkillPresent,
             Field::SkillReady,
             Field::SkillUsesRemaining,
+            Field::SkillCombo,
+            Field::SkillAmmo,
+            Field::SkillGlory,
+            Field::SkillMonsterPower,
         ],
-        modes: &["Presence", "Readiness", "Uses Remaining"],
+        modes: &[
+            "Presence",
+            "Readiness",
+            "Uses Remaining",
+            "Combo",
+            "Ammo",
+            "Glory",
+            "Monster Power",
+        ],
     },
     Kind {
         label: "Area",
@@ -149,6 +184,13 @@ fn presentation_field(field: Field) -> Field {
     } else {
         field
     }
+}
+
+fn visible_kinds(game: Game) -> impl Iterator<Item = (usize, &'static Kind)> {
+    KINDS
+        .iter()
+        .enumerate()
+        .filter(move |(_, kind)| kind.fields.iter().any(|field| field.supports(game)))
 }
 
 fn kind_for(field: Field) -> (usize, usize) {
@@ -329,10 +371,50 @@ impl Selection {
 
 #[derive(Clone, Default)]
 pub(super) struct Preview {
-    revision: Arc<AtomicU64>,
-    pending: Arc<AtomicBool>,
-    hidden: Arc<AtomicBool>,
-    history: Arc<Mutex<[CatalogHistory; 2]>>,
+    state: Arc<PreviewState>,
+    worker: Arc<Mutex<Option<inspection::Worker>>>,
+}
+
+#[derive(Default)]
+pub(super) struct PreviewState {
+    revision: AtomicU64,
+    hidden: AtomicBool,
+    history: Mutex<[CatalogHistory; 2]>,
+}
+
+impl std::ops::Deref for Preview {
+    type Target = PreviewState;
+    fn deref(&self) -> &Self::Target {
+        &self.state
+    }
+}
+
+impl Preview {
+    pub(super) fn set_visible(&self, visible: bool) {
+        self.hidden.store(!visible, Ordering::Release);
+        if !visible {
+            self.invalidate();
+            if let Ok(worker) = self.worker.lock() {
+                if let Some(worker) = worker.as_ref() {
+                    worker.clear();
+                }
+            }
+        }
+    }
+
+    fn submit(&self, job: inspection::Job) -> std::io::Result<()> {
+        let mut slot = self
+            .worker
+            .lock()
+            .map_err(|_| std::io::Error::other("Inspection worker is unavailable"))?;
+        if slot.is_none() {
+            *slot = Some(inspection::Worker::new()?);
+        }
+        if let Some(worker) = slot.as_ref() {
+            worker.submit(job);
+        }
+        Ok(())
+    }
 }
 
 type CatalogHistory = BTreeMap<InspectionRequest, BTreeMap<String, String>>;
@@ -344,16 +426,9 @@ fn history_key(request: InspectionRequest) -> InspectionRequest {
     }
 }
 
-impl Preview {
+impl PreviewState {
     pub(super) fn invalidate(&self) {
         self.revision.fetch_add(1, Ordering::Relaxed);
-    }
-
-    pub(super) fn set_visible(&self, visible: bool) {
-        self.hidden.store(!visible, Ordering::Release);
-        if !visible {
-            self.invalidate();
-        }
     }
 
     fn stale(&self, revision: u64) -> bool {
@@ -372,6 +447,10 @@ impl Preview {
             InspectionRequest::StackableBuffs => Some(InspectionRequest::Buffs),
             InspectionRequest::EntitySkills
             | InspectionRequest::StoredUseSkills
+            | InspectionRequest::ComboSkills
+            | InspectionRequest::AmmoSkills
+            | InspectionRequest::GlorySkills
+            | InspectionRequest::MonsterPowerSkills
             | InspectionRequest::Warcries => Some(InspectionRequest::Skills),
             _ => None,
         };
@@ -409,12 +488,15 @@ pub(super) fn refresh(editor: &Editor, ui: &AppWindow) {
 }
 
 fn flask_slots(game: Game) -> ModelRc<SharedString> {
-    let slots = if game == Game::Poe1 {
-        MAX_FLASK_SLOT
-    } else {
-        2
-    };
-    strings((1..=slots).map(|number| format!("Flask {number}")))
+    match game {
+        Game::Poe1 => strings((1..=MAX_FLASK_SLOT).map(|number| format!("Flask {number}"))),
+        Game::Poe2 => strings(
+            poe2_auto_flask::rule_runtime::POE2_FLASK_SLOT_NAMES
+                .iter()
+                .enumerate()
+                .map(|(index, name)| format!("Flask {} · {name}", index + 1)),
+        ),
+    }
 }
 
 fn model<T: Clone + 'static>(values: impl IntoIterator<Item = T>) -> ModelRc<T> {
@@ -453,7 +535,7 @@ fn boolean_labels(field: Field) -> (&'static str, &'static str) {
 
 fn suffix(field: Field) -> &'static str {
     match field {
-        Field::LifePercent | Field::ManaPercent | Field::ShieldPercent => "%",
+        Field::LifePercent | Field::ManaPercent | Field::ShieldPercent | Field::WardPercent => "%",
         Field::BuffSeconds => "s",
         _ => "",
     }
@@ -489,8 +571,16 @@ fn condition_label(ui: &AppWindow, game: Game, condition: &Condition) -> String 
         let label = if operator == 0 { positive } else { negative };
         return format!("{}{qualifier} · {label}", kind.label);
     }
-    let label = if condition.field.is_buff() || condition.field == Field::SkillUsesRemaining {
-        kind.modes[mode]
+    let label = if condition.field.is_buff()
+        || matches!(
+            condition.field,
+            Field::SkillUsesRemaining
+                | Field::SkillCombo
+                | Field::SkillAmmo
+                | Field::SkillGlory
+                | Field::SkillMonsterPower
+        ) {
+        kind.mode_label(game, mode)
     } else {
         kind.label
     };
@@ -560,7 +650,7 @@ fn render(editor: &Editor, ui: &AppWindow) {
         focus_name: selection.focus_name,
         group_index: selection.group as i32,
         condition_index: view_index(selection.condition),
-        kinds: strings(KINDS.iter().map(|kind| {
+        kinds: strings(visible_kinds(editor.game).map(|(_, kind)| {
             if kind.fields[0].supports(editor.game) {
                 kind.label.to_string()
             } else {
@@ -578,7 +668,11 @@ fn render(editor: &Editor, ui: &AppWindow) {
         panel.groups = model(branch.groups.iter().map(|group| RuleGroup {
             conditions: model(group.conditions.iter().map(|condition| RuleCondition {
                 label: condition_label(ui, editor.game, condition).into(),
-                gem: if condition.field.is_skill() && condition.field != Field::ExertedAttacks {
+                gem: if condition.field.is_skill()
+                    && !matches!(
+                        condition.field,
+                        Field::ExertedAttacks | Field::SkillMonsterPower
+                    ) {
                     skill_label(editor.game, condition_id(condition)).1
                 } else {
                     0
@@ -606,17 +700,23 @@ fn render(editor: &Editor, ui: &AppWindow) {
         {
             let field = condition.field;
             let (kind, mode) = kind_for(field);
-            panel.kind = kind as i32;
+            panel.kind = visible_kinds(editor.game)
+                .position(|(index, _)| index == kind)
+                .map_or(-1, |index| index as i32);
             panel.mode = mode as i32;
-            let modes = KINDS[kind].modes;
+            let kind = &KINDS[kind];
+            let modes = kind.modes;
             // Keep the legacy instance-count option editable for existing rules.
-            let modes = if field.is_buff() && field != Field::BuffCopies {
+            let modes = if (field.is_buff() && field != Field::BuffCopies)
+                || (field.is_skill() && editor.game == Game::Poe1 && modes.len() >= 4)
+            {
                 &modes[..3]
             } else {
                 modes
             };
-            panel.modes = strings(modes.iter().enumerate().map(|(index, label)| {
-                if KINDS[kind].fields[index].supports(editor.game) {
+            panel.modes = strings((0..modes.len()).map(|index| {
+                let label = kind.mode_label(editor.game, index);
+                if kind.fields[index].supports(editor.game) {
                     label.to_string()
                 } else {
                     format!("{label} · Unavailable")
@@ -646,6 +746,10 @@ fn render(editor: &Editor, ui: &AppWindow) {
             panel.buff_stacks = field == Field::BuffStacks;
             panel.is_exerted = field == Field::ExertedAttacks;
             panel.uses_remaining = field == Field::SkillUsesRemaining;
+            panel.combo = field == Field::SkillCombo;
+            panel.ammo = field == Field::SkillAmmo;
+            panel.glory = field == Field::SkillGlory;
+            panel.monster_power = field == Field::SkillMonsterPower;
             let source = if panel.buff_stacks {
                 &condition.source_skill
             } else {
@@ -668,9 +772,6 @@ fn render(editor: &Editor, ui: &AppWindow) {
         }
     }
     ui.set_rule_panel(panel);
-    ui.set_rule_capability(if editor.game == Game::Poe2 {
-        "PoE2 supports editing and dry runs for available conditions. Custom casting needs a verified game reader.".into()
-    } else { "".into() });
 }
 
 fn feedback(ui: &AppWindow, message: impl Into<SharedString>, is_error: bool) {
@@ -762,6 +863,14 @@ fn awaits_input(editor: &Editor, ui: &AppWindow, issue: &RuleFieldError) -> bool
     };
     match issue.field {
         RuleField::Name => rule.name.trim().is_empty(),
+        RuleField::Skill if editor.game == Game::Poe2 => rule
+            .branches
+            .get(issue.branch)
+            .is_some_and(|branch| branch.action.skill.is_empty()),
+        RuleField::Key if editor.game == Game::Poe2 => rule
+            .branches
+            .get(issue.branch)
+            .is_some_and(|branch| branch.action.key.is_empty()),
         RuleField::Target => issue
             .condition
             .and_then(|(group, condition)| {
@@ -818,7 +927,7 @@ fn validate(editor: &Editor, ui: &AppWindow) {
     update_preset_error(editor, ui);
     let validation = editor.snapshot(ui).and_then(|draft| {
         ui.set_dirty_settings(draft != editor.saved_config);
-        draft.validate_automation_key(editor.store.settings().automation_key)
+        draft.validate_automation_key(editor.game, editor.store.settings().automation_key)
     });
     match validation {
         Err(error) => {
@@ -853,7 +962,7 @@ fn update_field(condition: &mut Condition, field: Field, keep_id: bool) {
         String::new()
     };
     let value = match field {
-        Field::LifePercent | Field::ManaPercent | Field::ShieldPercent => 80,
+        Field::LifePercent | Field::ManaPercent | Field::ShieldPercent | Field::WardPercent => 80,
         Field::Life | Field::Mana | Field::Shield => 100,
         _ => 1,
     };
@@ -901,6 +1010,7 @@ pub(super) fn bind(ui: &AppWindow, editor: &Rc<RefCell<Editor>>) {
         let Some(ui) = weak.upgrade() else { return };
         let mut editor = state.borrow_mut();
         let cursor = editor.rule_selection;
+        let find_binding = editor.game == Game::Poe2 && attribute == "skill";
         let draft = &mut editor.edit.config.custom_rules;
         let mut redraw = false;
         let mut key_owner = None;
@@ -918,6 +1028,9 @@ pub(super) fn bind(ui: &AppWindow, editor: &Rc<RefCell<Editor>>) {
                 };
                 match attribute.as_str() {
                     "skill" => {
+                        if find_binding && !branch.action.skill.eq_ignore_ascii_case(value.trim()) {
+                            branch.action.key.clear();
+                        }
                         branch.action.skill = value.trim().to_owned();
                         redraw = true;
                     }
@@ -970,6 +1083,9 @@ pub(super) fn bind(ui: &AppWindow, editor: &Rc<RefCell<Editor>>) {
             render(&editor, &ui);
         }
         validate(&editor, &ui);
+        if find_binding {
+            inspect(&ui, &mut editor, InspectionRequest::SkillBinding);
+        }
     });
 
     let weak = ui.as_weak();
@@ -1106,6 +1222,7 @@ pub(super) fn bind(ui: &AppWindow, editor: &Rc<RefCell<Editor>>) {
         };
         let mut editor = state.borrow_mut();
         let mut cursor = editor.rule_selection;
+        let game = editor.game;
         let draft = &mut editor.edit.config.custom_rules;
         match selector.as_str() {
             "block"
@@ -1160,8 +1277,8 @@ pub(super) fn bind(ui: &AppWindow, editor: &Rc<RefCell<Editor>>) {
                 };
                 match selector.as_str() {
                     "field" => {
-                        if let Some(kind) = KINDS.get(index) {
-                            if kind_for(condition.field).0 != index {
+                        if let Some((kind_index, kind)) = visible_kinds(game).nth(index) {
+                            if kind_for(condition.field).0 != kind_index {
                                 update_field(condition, kind.fields[0], false);
                                 ui.set_rule_error_field("".into());
                             }
@@ -1219,6 +1336,10 @@ pub(super) fn bind(ui: &AppWindow, editor: &Rc<RefCell<Editor>>) {
             "buff-skills" => Some(InspectionRequest::BuffSkills),
             "skills" => Some(InspectionRequest::Skills),
             "stored-use-skills" => Some(InspectionRequest::StoredUseSkills),
+            "combo-skills" => Some(InspectionRequest::ComboSkills),
+            "ammo-skills" => Some(InspectionRequest::AmmoSkills),
+            "glory-skills" => Some(InspectionRequest::GlorySkills),
+            "monster-power-skills" => Some(InspectionRequest::MonsterPowerSkills),
             "warcries" => Some(InspectionRequest::Warcries),
             _ => None,
         };
@@ -1227,6 +1348,7 @@ pub(super) fn bind(ui: &AppWindow, editor: &Rc<RefCell<Editor>>) {
             return;
         }
         let mut editor = state.borrow_mut();
+        let game = editor.game;
         let mut cursor = editor.rule_selection;
         let draft = &mut editor.edit.config.custom_rules;
         match command.as_str() {
@@ -1235,6 +1357,11 @@ pub(super) fn bind(ui: &AppWindow, editor: &Rc<RefCell<Editor>>) {
                 let index = draft.rules.len();
                 let mut rule = Rule::new(next_id(draft));
                 rule.name.clear();
+                if game == Game::Poe2 {
+                    let action = &mut rule.branches[0].action;
+                    action.skill.clear();
+                    action.key.clear();
+                }
                 draft.rules.push(rule);
                 cursor = Selection::open(index, true);
             }
@@ -1277,6 +1404,7 @@ fn picker_entries(
     request: InspectionRequest,
     observed: Option<&[String]>,
     seen: &[String],
+    hotbar: &[String],
 ) -> ModelRc<CatalogEntry> {
     let skills = matches!(
         request,
@@ -1285,11 +1413,23 @@ fn picker_entries(
             | InspectionRequest::BuffSkills
             | InspectionRequest::Warcries
             | InspectionRequest::StoredUseSkills
+            | InspectionRequest::ComboSkills
+            | InspectionRequest::AmmoSkills
+            | InspectionRequest::GlorySkills
+            | InspectionRequest::MonsterPowerSkills
     );
+    let offline_skills: Vec<_>;
     let known = match request {
         InspectionRequest::Skills if game == Game::Poe1 => KNOWN_SKILLS,
+        InspectionRequest::Skills => {
+            offline_skills = crate::skill_names::poe2_ids().collect();
+            &offline_skills
+        }
         InspectionRequest::Buffs if game == Game::Poe1 => KNOWN_BUFFS,
         InspectionRequest::StackableBuffs if game == Game::Poe1 => STACKABLE_BUFFS,
+        InspectionRequest::StackableBuffs => {
+            &["endurance_charge", "frenzy_charge", "power_charge", "rage"]
+        }
         InspectionRequest::EntityBuffs if game == Game::Poe1 => ENTITY_BUFFS,
         InspectionRequest::Warcries if game == Game::Poe1 && observed.is_none() => KNOWN_WARCRIES,
         InspectionRequest::StoredUseSkills if game == Game::Poe1 && observed.is_none() => {
@@ -1317,10 +1457,30 @@ fn picker_entries(
             gem,
             observed,
             seen,
+            hotbar: game == Game::Poe2
+                && skills
+                && observed
+                && hotbar.iter().any(|skill| skill.eq_ignore_ascii_case(id)),
         }
     };
     let mut live: Vec<_> = observed.iter().map(|id| entry(id, true, false)).collect();
-    live.sort_unstable_by(|a, b| a.label.cmp(&b.label).then_with(|| a.id.cmp(&b.id)));
+    live.sort_unstable_by(|a, b| {
+        b.hotbar
+            .cmp(&a.hotbar)
+            .then_with(|| a.label.cmp(&b.label))
+            .then_with(|| a.id.cmp(&b.id))
+    });
+    let seen = if matches!(
+        request,
+        InspectionRequest::ComboSkills
+            | InspectionRequest::AmmoSkills
+            | InspectionRequest::GlorySkills
+            | InspectionRequest::MonsterPowerSkills
+    ) {
+        &[][..]
+    } else {
+        seen
+    };
     let mut cached: Vec<_> = seen
         .iter()
         .filter(|id| !observed.iter().any(|item| same_entry(item, id)))
@@ -1358,8 +1518,9 @@ fn set_catalog(
     request: InspectionRequest,
     observed: Option<&[String]>,
     seen: &[String],
+    hotbar: &[String],
 ) {
-    let entries = picker_entries(game, request, observed, seen);
+    let entries = picker_entries(game, request, observed, seen, hotbar);
     match request {
         InspectionRequest::Skills => ui.set_rule_skills(entries),
         InspectionRequest::Buffs => ui.set_rule_buffs(entries),
@@ -1369,7 +1530,12 @@ fn set_catalog(
         InspectionRequest::BuffSkills => ui.set_rule_buff_skills(entries),
         InspectionRequest::Warcries => ui.set_rule_warcries(entries),
         InspectionRequest::StoredUseSkills => ui.set_rule_stored_use_skills(entries),
-        InspectionRequest::DryRun | InspectionRequest::Flasks => {}
+        InspectionRequest::ComboSkills => ui.set_rule_combo_skills(entries),
+        InspectionRequest::AmmoSkills => ui.set_rule_ammo_skills(entries),
+        InspectionRequest::GlorySkills => ui.set_rule_glory_skills(entries),
+        InspectionRequest::MonsterPowerSkills => ui.set_rule_monster_power_skills(entries),
+        InspectionRequest::DryRun | InspectionRequest::Flasks | InspectionRequest::SkillBinding => {
+        }
     }
 }
 
@@ -1382,6 +1548,7 @@ fn inspect(ui: &AppWindow, state: &mut Editor, request: InspectionRequest) {
         return;
     };
     let game = state.game;
+    let find_binding = request == InspectionRequest::SkillBinding;
     let preview = state.rule_preview.clone();
     let status = state
         .backend_status
@@ -1390,7 +1557,7 @@ fn inspect(ui: &AppWindow, state: &mut Editor, request: InspectionRequest) {
         .map(|s| (s.process_id, s.seen_buffs.clone()));
     if request == InspectionRequest::DryRun {
         if let Err(error) = state.snapshot(ui).and_then(|draft| {
-            draft.validate_automation_key(state.store.settings().automation_key)?;
+            draft.validate_automation_key(game, state.store.settings().automation_key)?;
             check_flask_keys(game, &draft.custom_rules)
         }) {
             if !reveal_validation(state, ui, &error) {
@@ -1409,8 +1576,15 @@ fn inspect(ui: &AppWindow, state: &mut Editor, request: InspectionRequest) {
                 preview.remember(game, InspectionRequest::StackableBuffs, buffs.names(true));
             }
         }
-        if request != InspectionRequest::Flasks {
-            set_catalog(ui, game, request, None, &preview.remembered(game, request));
+        if request != InspectionRequest::Flasks && !find_binding {
+            set_catalog(
+                ui,
+                game,
+                request,
+                None,
+                &preview.remembered(game, request),
+                &[],
+            );
         }
     }
     let Some(pid) = status.and_then(|(pid, _)| pid) else {
@@ -1423,49 +1597,21 @@ fn inspect(ui: &AppWindow, state: &mut Editor, request: InspectionRequest) {
         }
         return;
     };
-    if preview.pending.swap(true, Ordering::AcqRel) {
-        if request == InspectionRequest::DryRun {
-            feedback(ui, "A live read is already in progress.", false);
-        }
-        return;
-    }
     preview.invalidate();
     let revision = preview.revision.load(Ordering::Relaxed);
     if request == InspectionRequest::DryRun {
         feedback(ui, "Reading game state…", false);
     }
-    let weak = ui.as_weak();
-    let worker = std::thread::Builder::new()
-        .name("rule-preview".into())
-        .spawn(move || {
-            let value = poe2_auto_flask::telemetry::Reader::open(game, pid)
-                .and_then(|mut reader| reader.inspect_rule(&branch, request));
-            if let Ok(RuleInspection::Buffs(Some(names)) | RuleInspection::Skills(Some(names))) =
-                &value
-            {
-                preview.remember(game, request, names.iter().map(String::as_str));
-            }
-            preview.pending.store(false, Ordering::Release);
-            if !preview.stale(revision) {
-                let _ = weak.upgrade_in_event_loop(move |ui| {
-                    if !preview.stale(revision)
-                        && ui.get_page() == 4
-                        && ui.get_presentation_active()
-                    {
-                        show_result(
-                            &ui,
-                            game,
-                            request,
-                            branch,
-                            value,
-                            &preview.remembered(game, request),
-                        );
-                    }
-                });
-            }
-        });
-    if let Err(error) = worker {
-        state.rule_preview.pending.store(false, Ordering::Release);
+    let result = preview.submit(inspection::Job {
+        game,
+        pid,
+        branch,
+        request,
+        revision,
+        preview: Arc::clone(&preview.state),
+        ui: ui.as_weak(),
+    });
+    if let Err(error) = result {
         feedback(ui, error.to_string(), true);
     }
 }
@@ -1479,8 +1625,15 @@ fn show_result(
     seen: &[String],
 ) {
     match value {
-        Ok(RuleInspection::Buffs(observed) | RuleInspection::Skills(observed)) => {
-            set_catalog(ui, game, request, observed.as_deref(), seen);
+        Ok(RuleInspection::SkillBinding(Some(key))) => {
+            ui.invoke_rule_edit("key".into(), key.label().into());
+        }
+        Ok(RuleInspection::SkillBinding(None)) => {}
+        Ok(RuleInspection::Buffs(observed)) => {
+            set_catalog(ui, game, request, observed.as_deref(), seen, &[]);
+        }
+        Ok(RuleInspection::Skills { observed, hotbar }) => {
+            set_catalog(ui, game, request, observed.as_deref(), seen, &hotbar);
         }
         Ok(RuleInspection::Flasks(labels)) => {
             ui.set_rule_flask_slots(labels.map_or_else(|| flask_slots(game), strings));
@@ -1493,6 +1646,9 @@ fn show_result(
             flask,
             deployments,
             counters,
+            skill_bar,
+            skill_key,
+            nearby,
             entity_buffs,
         }) => {
             let (mut action, ready) = if let Some(flask) = flask {
@@ -1516,25 +1672,48 @@ fn show_result(
                     None => "Readiness unavailable",
                 };
                 let (label, _) = skill_label(game, &branch.action.skill);
+                let mut action = format!("Cast {label} · {status}\nKeybind  {}", branch.action.key);
+                let key_ready = if game == Game::Poe2 {
+                    match skill_key {
+                        Some(ref key) if key.matches => true,
+                        Some(key) if key.suggested.is_some() => {
+                            if let Some(suggestion) = key.suggested {
+                                action.push_str(&format!("\nHotbar key  {}", suggestion.label()));
+                            }
+                            false
+                        }
+                        _ => {
+                            action.push_str("\nHotbar key unavailable");
+                            false
+                        }
+                    }
+                } else {
+                    true
+                };
                 (
-                    format!("Cast {label} · {status}\nKeybind  {}", branch.action.key),
-                    readiness == Some(SkillReadiness::Usable),
+                    action,
+                    readiness == Some(SkillReadiness::Usable) && key_ready,
                 )
             };
             let movement_result = movement.as_ref().map_or(Match::Yes, |check| check.outcome);
             if let Some(check) = movement {
                 let gate = branch.action.movement;
                 let requirement = match gate.mode {
-                    MovementMode::NotMoving => "Not Running".into(),
+                    MovementMode::NotMoving => "Idle".into(),
                     MovementMode::Moving if gate.min_run_ms == 0 => "Running".into(),
                     MovementMode::Moving => format!("Running for {} ms", gate.min_run_ms),
                 };
-                let observation = match check.running {
-                    Some(true) if gate.min_run_ms > 0 && gate.mode == MovementMode::Moving => {
+                let observation = match check.state {
+                    Some(MovementState::Running)
+                        if gate.min_run_ms > 0 && gate.mode == MovementMode::Moving =>
+                    {
                         "running, duration tracked during automation"
                     }
-                    Some(true) => "running",
-                    Some(false) => "not running",
+                    Some(MovementState::Running) => "running",
+                    Some(MovementState::Idle) => "idle",
+                    Some(MovementState::SprintEnding) => "ending sprint",
+                    Some(MovementState::NotRunning) => "not running",
+                    Some(MovementState::Other) => "other animation in progress",
                     None => "animation unavailable",
                 };
                 let (result, _) = dry_run_match(check.outcome);
@@ -1577,28 +1756,45 @@ fn show_result(
                         .enumerate()
                         .map(|(index, (condition, value))| {
                             let (result, state) = dry_run_match(condition.matches(value));
+                            let skill_readiness = condition.field == Field::SkillReady;
+                            let label = if skill_readiness {
+                                let (skill, _) = skill_label(game, &condition.id);
+                                let expected = if evaluator_index(condition) == 0 {
+                                    "Ready"
+                                } else {
+                                    "Not Ready"
+                                };
+                                format!("Skill · {skill} · Expected {expected}")
+                            } else {
+                                condition_label(ui, game, condition)
+                            };
                             DryRunRow {
-                                label: format!(
-                                    "{}  {}",
-                                    index + 1,
-                                    condition_label(ui, game, condition)
-                                )
-                                .into(),
-                                observed: value.map_or_else(SharedString::default, |value| {
-                                    let reading = if condition.field.is_boolean() {
-                                        let (positive, negative) = boolean_labels(condition.field);
-                                        if value == 0.0 {
-                                            negative.into()
+                                label: format!("{}  {label}", index + 1).into(),
+                                observed: value.map_or_else(
+                                    || {
+                                        if skill_readiness {
+                                            "Observed  Unavailable".into()
                                         } else {
-                                            positive.into()
+                                            SharedString::default()
                                         }
-                                    } else if value.fract() == 0.0 {
-                                        format!("{value:.0}{}", suffix(condition.field))
-                                    } else {
-                                        format!("{value:.2}{}", suffix(condition.field))
-                                    };
-                                    format!("Observed  {reading}").into()
-                                }),
+                                    },
+                                    |value| {
+                                        let reading = if condition.field.is_boolean() {
+                                            let (positive, negative) =
+                                                boolean_labels(condition.field);
+                                            if value == 0.0 {
+                                                negative.into()
+                                            } else {
+                                                positive.into()
+                                            }
+                                        } else if value.fract() == 0.0 {
+                                            format!("{value:.0}{}", suffix(condition.field))
+                                        } else {
+                                            format!("{value:.2}{}", suffix(condition.field))
+                                        };
+                                        format!("Observed  {reading}").into()
+                                    },
+                                ),
                                 result: result.into(),
                                 state,
                             }
@@ -1628,6 +1824,8 @@ fn show_result(
             let diagnostics = [
                 deployments,
                 counters,
+                skill_bar,
+                nearby,
                 entity_buff_report(game, &entity_buffs),
             ]
             .into_iter()
@@ -1704,178 +1902,4 @@ fn dry_run_message(ui: &AppWindow, message: &str) {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn flask_rule_round_trips_and_dry_run_identifies_each_failed_condition() {
-        use i_slint_backend_testing::{AccessibleRole, ElementHandle};
-        use poe2_auto_flask::rule_runtime::FlaskInspection;
-        use slint::platform::PointerEventButton;
-        use std::time::Duration;
-
-        let _slint = crate::tests::init_slint_test();
-        let path =
-            std::env::temp_dir().join(format!("auto-flask-rule-action-{}", std::process::id()));
-        let missing = path.join("missing.toml");
-        let _ = std::fs::remove_dir_all(&path);
-        let mut state = Editor::open(path.clone(), &missing).unwrap();
-        let ui = AppWindow::new().unwrap();
-        ui.window().set_size(slint::PhysicalSize::new(780, 720));
-        state.update_ui(&ui);
-        let editor = Rc::new(RefCell::new(state));
-        crate::bind_profile_editor(&ui, &editor);
-        ui.set_page(4);
-        ui.show().unwrap();
-        ui.invoke_rule_command("new-rule".into());
-        ui.invoke_rule_edit("name".into(), "Bleed removal".into());
-
-        let click = |label: &str| {
-            ElementHandle::find_by_accessible_label(&ui, label)
-                .find(|element| element.accessible_role() == Some(AccessibleRole::Button))
-                .unwrap_or_else(|| panic!("Missing {label}"))
-                .mock_single_click(PointerEventButton::Left);
-            i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(16));
-        };
-        i_slint_backend_testing::mock_elapsed_time(Duration::ZERO);
-        click("Action Type");
-        click("Use Flask");
-        click("Flask Slot");
-        click("Flask 3");
-        assert_eq!(ui.get_rule_panel().flask_slot, 3);
-        assert_eq!(ui.get_rule_panel().movement_mode, 0);
-        click("Movement Mode");
-        click("Running");
-        assert_eq!(ui.get_rule_panel().movement_mode, 1);
-        assert_eq!(ui.get_rule_run_duration(), "0");
-        ui.invoke_rule_edit("movement-duration".into(), "750".into());
-        click("Movement Mode");
-        click("Not Running");
-        assert_eq!(ui.get_rule_panel().movement_mode, 2);
-        assert!(
-            ElementHandle::find_by_accessible_label(&ui, "Minimum Run Time")
-                .next()
-                .is_none()
-        );
-        click("Movement Mode");
-        click("Any");
-        assert_eq!(ui.get_rule_panel().movement_mode, 0);
-        assert!(
-            !editor.borrow().edit.config.custom_rules.rules[0].branches[0]
-                .action
-                .movement
-                .enabled
-        );
-        click("Movement Mode");
-        click("Running");
-        assert_eq!(ui.get_rule_run_duration(), "750");
-        assert!(ElementHandle::find_by_accessible_label(&ui, "Rule Keybind")
-            .next()
-            .is_none());
-        ui.invoke_rule_command("buffs".into());
-        assert!(ui
-            .get_rule_buffs()
-            .iter()
-            .any(|entry| entry.id == "bleeding" && !entry.observed));
-        ui.invoke_save_settings();
-        assert!(!ui.get_dirty_settings(), "{}", ui.get_displayed_error());
-        let saved = Editor::open(path.clone(), &missing).unwrap();
-        let mut branch = saved.edit.config.custom_rules.rules[0].branches[0].clone();
-        assert_eq!(branch.action.flask_slot, Some(3));
-        assert_eq!(branch.action.binding().unwrap(), None);
-        assert!(branch.action.movement.enabled);
-        assert_eq!(branch.action.movement.mode, MovementMode::Moving);
-        assert_eq!(branch.action.movement.min_run_ms, 750);
-        branch.groups[0].conditions.push(Condition {
-            field: Field::OwnedEntityBuff,
-            id: "offering_defensive".into(),
-            entity_skill: "RaiseSpectre".into(),
-            value: 1,
-            evaluator: Evaluator::Equal,
-            ..Condition::default()
-        });
-
-        show_result(
-            &ui,
-            Game::Poe1,
-            InspectionRequest::DryRun,
-            branch,
-            Ok(RuleInspection::DryRun {
-                conditions: vec![vec![Some(20.0), Some(1.0)]],
-                outcome: Match::No,
-                readiness: None,
-                movement: None,
-                flask: Some(FlaskInspection {
-                    label: "Flask 3 · Granite".into(),
-                    status: "Not enough charges",
-                    ready: false,
-                    binding: None,
-                    charges: Some(12),
-                    cost: Some(30),
-                }),
-                deployments: None,
-                counters: None,
-                entity_buffs: vec![OwnedBuffInspection {
-                    skill: "RaiseSpectre".into(),
-                    effect: "offering_defensive".into(),
-                    entities: Some((2, 3)),
-                }],
-            }),
-            &[],
-        );
-        i_slint_backend_testing::mock_elapsed_time(Duration::ZERO);
-        assert!(ui.get_dry_run_open());
-        let group = ui.get_dry_run_groups().row_data(0).unwrap();
-        let row = group.rows.row_data(0).unwrap();
-        assert_eq!(row.result, "Fail");
-        assert_eq!(row.observed, "Observed  20%");
-        assert!(ui.get_dry_run_report().contains("Not enough charges"));
-        let details = "Owned Entity Buff Counters\nRaise Spectre · offering_defensive · 2/3 entities affected";
-        assert_eq!(ui.get_dry_run_diagnostics(), details);
-        assert!(ui.get_dry_run_report().contains(details));
-        click("Copy Report");
-        click("Close");
-        assert!(!ui.get_dry_run_open());
-        std::fs::remove_dir_all(path).unwrap();
-    }
-
-    #[test]
-    fn picker_history_keeps_expired_buffs_and_skills_scoped_to_their_game() {
-        let preview = Preview::default();
-        preview.remember(
-            Game::Poe1,
-            InspectionRequest::StackableBuffs,
-            ["fortification"],
-        );
-        preview.remember(Game::Poe1, InspectionRequest::Warcries, ["RallyingCry"]);
-        preview.remember(
-            Game::Poe1,
-            InspectionRequest::Skills,
-            ["rallyingcry", "Convocation"],
-        );
-        assert_eq!(
-            preview.remembered(Game::Poe1, InspectionRequest::Skills),
-            ["Convocation", "RallyingCry"]
-        );
-        assert_eq!(
-            preview.remembered(Game::Poe1, InspectionRequest::Warcries),
-            ["RallyingCry"]
-        );
-        assert!(preview
-            .remembered(Game::Poe2, InspectionRequest::Buffs)
-            .is_empty());
-        let buffs = preview.remembered(Game::Poe1, InspectionRequest::Buffs);
-        let entries = picker_entries(
-            Game::Poe1,
-            InspectionRequest::StackableBuffs,
-            Some(&[]),
-            &buffs,
-        );
-        let fortification = entries
-            .iter()
-            .filter(|entry| entry.id == "fortification")
-            .collect::<Vec<_>>();
-        assert_eq!(fortification.len(), 1);
-        assert!(fortification[0].seen && !fortification[0].observed);
-    }
-}
+mod tests;

@@ -1,9 +1,10 @@
 //! Optional character-name telemetry. Never used to authorize automation.
 use std::io;
 
-use super::{invalid, plausible_ptr, read_player_id, Probe};
 use crate::entity::resolve_component;
 use crate::process::Process;
+
+use super::{invalid, plausible_ptr, read_player_id, Probe};
 
 // PlayerOffsets.Name in the archived reference and the supplied 2026-11
 // GameOffsets.dll metadata. Read a bounded MSVC std::wstring, never scan offsets.

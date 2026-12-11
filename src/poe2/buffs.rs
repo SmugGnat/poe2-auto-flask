@@ -2,10 +2,12 @@
 use std::collections::HashMap;
 use std::io;
 
+use crate::process::Process;
+
+use super::memory::resolve_component;
+use super::memory::{f32_at, i16_at, invalid, read_utf16_z, u32_at, u64_at, valid_ptr};
 use super::offsets::buffs::*;
 use super::{Probe, FLASK_SLOT_COUNT};
-use crate::entity::resolve_component;
-use crate::process::Process;
 
 const MAX_STATUS_EFFECTS: usize = 512;
 
@@ -14,6 +16,8 @@ const MAX_BUFF_NAME_CHARS: usize = 128;
 // Auto mode reads one contiguous block containing every status field it needs.
 const FAST_STATUS_START: usize = STATUS_BUFF_DEFINITION_PTR;
 const FAST_STATUS_LEN: usize = STATUS_FLASK_SLOT + 2 - FAST_STATUS_START;
+const STACK_METADATA_LEN: usize = BUFF_DEFINITION_MAX_STACKS + 4 - BUFF_DEFINITION_MERGE_MODE;
+const INDEPENDENT_STACK_MERGE_MODE: u32 = 1;
 
 const KNOWN_FLASK_BUFFS: &[&str] = &[
     "flask_effect_life",
@@ -24,19 +28,211 @@ const KNOWN_FLASK_BUFFS: &[&str] = &[
 ];
 
 #[derive(Debug, Clone, PartialEq)]
-pub struct DebugStatusEffect {
+pub struct StatusEffect {
     pub definition_name: Option<String>,
+    definition: Option<usize>,
     pub source_entity_id: Option<u32>,
     pub flask_slot: Option<i16>,
     pub buff_type: Option<u8>,
     pub total_time: Option<f32>,
     pub time_left: Option<f32>,
+    pub charges: Option<u16>,
+    pub source_skill: Option<u32>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
-pub struct DebugFlaskEffects {
+pub struct EffectsSnapshot {
     pub status_effect_count: usize,
-    pub raw: Vec<DebugStatusEffect>,
+    pub effects: Vec<StatusEffect>,
+}
+
+impl StatusEffect {
+    pub(crate) fn matches_source(
+        &self,
+        player_id: u32,
+        skill_matches: impl FnOnce(u32) -> Option<bool>,
+    ) -> Option<bool> {
+        let entity = self.source_entity_id?;
+        if entity != 0 && entity != player_id {
+            return Some(false);
+        }
+        // Internal counters can omit entity attribution while retaining the
+        // full originating skill ID. Require that ID to resolve on this player.
+        skill_matches(self.source_skill?)
+    }
+}
+
+pub(crate) fn stack_count<'a>(
+    process: &Process,
+    effects: impl Iterator<Item = &'a StatusEffect>,
+    mut matches_source: impl FnMut(&StatusEffect) -> Option<bool>,
+) -> Option<u16> {
+    let mut definition = None;
+    let mut has_multiple = false;
+    let mut maximum = 0;
+    let mut total = 0u32;
+    for effect in effects {
+        if !matches_source(effect)? {
+            continue;
+        }
+        let address = effect.definition?;
+        if let Some(previous) = definition.replace(address) {
+            if previous != address {
+                return None;
+            }
+            has_multiple = true;
+        }
+        let charges = effect.charges?;
+        maximum = maximum.max(charges);
+        total += u32::from(charges);
+    }
+
+    if !has_multiple {
+        return Some(maximum);
+    }
+    let metadata = process
+        .read_exact::<STACK_METADATA_LEN>(definition? + BUFF_DEFINITION_MERGE_MODE)
+        .ok()?;
+    if independent_stacks(&metadata) {
+        u16::try_from(total).ok()
+    } else {
+        Some(maximum)
+    }
+}
+
+fn independent_stacks(metadata: &[u8; STACK_METADATA_LEN]) -> bool {
+    u32_at(metadata, 0) == INDEPENDENT_STACK_MERGE_MODE
+        && u32_at(
+            metadata,
+            BUFF_DEFINITION_MAX_STACKS - BUFF_DEFINITION_MERGE_MODE,
+        ) > 1
+}
+
+pub(crate) fn player_effects(process: &Process, probe: &Probe) -> io::Result<EffectsSnapshot> {
+    super::reader::with_player(process, probe, || {
+        sample_entity_effects(process, probe.local_player)
+    })
+}
+
+impl EffectsSnapshot {
+    pub(crate) fn grace_period(&self) -> Option<bool> {
+        if self.effects.iter().any(|effect| {
+            matches!(
+                effect.definition_name.as_deref(),
+                Some("grace_period" | "cutscene_grace_period")
+            )
+        }) {
+            Some(true)
+        } else {
+            (self.status_effect_count == self.effects.len()).then_some(false)
+        }
+    }
+}
+
+pub(super) fn entity_effects(process: &Process, entity: usize) -> io::Result<Vec<StatusEffect>> {
+    let sample = sample_entity_effects(process, entity)?;
+    if sample.status_effect_count != sample.effects.len() {
+        return Err(invalid("PoE2 status effect name is unavailable"));
+    }
+    Ok(sample.effects)
+}
+
+pub(super) fn entity_has_definition(
+    process: &Process,
+    entity: usize,
+    definition: usize,
+) -> io::Result<bool> {
+    let buffs = super::memory::component(process, entity, "Buffs")?;
+    has_definition_in_vector(process, buffs + BUFFS_STATUS_EFFECT_VECTOR, definition)
+}
+
+fn has_definition_in_vector(
+    process: &Process,
+    address: usize,
+    definition: usize,
+) -> io::Result<bool> {
+    use super::memory::vector;
+    let header = process.read_exact::<16>(address)?;
+    let pointers = vector(process, address, 8, MAX_STATUS_EFFECTS)?;
+    let mut found = false;
+    for row in pointers.chunks_exact(8) {
+        let effect = u64_at(row, 0) as usize;
+        if !valid_ptr(effect) {
+            return Err(invalid("PoE2 command target effect is invalid"));
+        }
+        let current = process.read_u64(effect + STATUS_BUFF_DEFINITION_PTR)? as usize;
+        if !valid_ptr(current) {
+            return Err(invalid(
+                "PoE2 command target buff definition is unavailable",
+            ));
+        }
+        found |= current == definition;
+    }
+    if process.read_exact::<16>(address)? != header {
+        return Err(invalid("PoE2 command target effects changed during read"));
+    }
+    Ok(found)
+}
+
+fn sample_entity_effects(process: &Process, entity: usize) -> io::Result<EffectsSnapshot> {
+    let buffs = super::memory::component(process, entity, "Buffs")?;
+    let pointers = super::memory::vector(
+        process,
+        buffs + BUFFS_STATUS_EFFECT_VECTOR,
+        8,
+        MAX_STATUS_EFFECTS,
+    )?;
+    let effects = pointers
+        .chunks_exact(8)
+        .filter_map(|entry| {
+            let address = super::memory::u64_at(entry, 0) as usize;
+            if !super::memory::valid_ptr(address) {
+                return None;
+            }
+            let effect = read_status_effect(process, address);
+            effect.definition_name.is_some().then_some(effect)
+        })
+        .collect();
+    Ok(EffectsSnapshot {
+        status_effect_count: pointers.len() / 8,
+        effects,
+    })
+}
+
+#[derive(Default)]
+pub(super) struct BuffCatalog {
+    definitions: HashMap<usize, (String, bool)>,
+    new: Vec<(String, bool)>,
+}
+
+impl BuffCatalog {
+    fn observe(&mut self, process: &Process, data: &[u8]) {
+        let definition = u64_at(data, STATUS_BUFF_DEFINITION_PTR - FAST_STATUS_START) as usize;
+        if !valid_ptr(definition) {
+            return;
+        }
+        let stackable = i16_at(data, STATUS_CHARGES - FAST_STATUS_START) > 0;
+        if let Some((name, previously_stackable)) = self.definitions.get_mut(&definition) {
+            if stackable && !*previously_stackable {
+                *previously_stackable = true;
+                self.new.push((name.clone(), true));
+            }
+            return;
+        }
+        let Some(name) = read_definition_name(process, definition + BUFF_DEFINITION_NAME_PTR)
+        else {
+            return;
+        };
+        if self.definitions.len() >= 2048 {
+            self.definitions.clear();
+        }
+        self.new.push((name.clone(), stackable));
+        self.definitions.insert(definition, (name, stackable));
+    }
+
+    pub(super) fn take_new(&mut self) -> Vec<(String, bool)> {
+        std::mem::take(&mut self.new)
+    }
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -107,6 +303,14 @@ fn resolve_player_buffs(process: &Process, vitals: &Probe) -> io::Result<(u32, u
 
 /// Reads active flask-slot status with the minimum data needed by auto mode.
 pub fn sample_flask_locks(process: &Process, probe: &mut FlaskLockProbe) -> io::Result<FlaskLocks> {
+    sample_flask_locks_with_catalog(process, probe, None)
+}
+
+pub(super) fn sample_flask_locks_with_catalog(
+    process: &Process,
+    probe: &mut FlaskLockProbe,
+    mut catalog: Option<&mut BuffCatalog>,
+) -> io::Result<FlaskLocks> {
     let current_player_id = read_u32(process, probe.local_player + ENTITY_ID)?;
     if current_player_id != probe.player_id {
         return Err(io::Error::new(
@@ -123,22 +327,25 @@ pub fn sample_flask_locks(process: &Process, probe: &mut FlaskLockProbe) -> io::
     let pointer_bytes = process.read_bytes(first, count * 8)?;
     let mut slots = [false; FLASK_SLOT_COUNT];
 
-    for pointer in pointer_bytes.chunks_exact(8) {
+    let mut pointers = pointer_bytes.chunks_exact(8);
+    for pointer in pointers.by_ref() {
         let effect_ptr =
             u64::from_le_bytes(pointer.try_into().expect("8-byte pointer chunk")) as usize;
-        if !plausible_ptr(effect_ptr) {
+        if !valid_ptr(effect_ptr) {
             return Err(invalid(
                 "Buffs status-effect vector contains an invalid pointer",
             ));
         }
 
         let bytes = process.read_bytes(effect_ptr + FAST_STATUS_START, FAST_STATUS_LEN)?;
-        let definition =
-            read_u64_from(&bytes, STATUS_BUFF_DEFINITION_PTR - FAST_STATUS_START) as usize;
-        let total_time = read_f32_from(&bytes, STATUS_TOTAL_TIME - FAST_STATUS_START);
-        let time_left = read_f32_from(&bytes, STATUS_TIME_LEFT - FAST_STATUS_START);
-        let source = read_u32_from(&bytes, STATUS_SOURCE_ENTITY_ID - FAST_STATUS_START);
-        let slot = read_i16_from(&bytes, STATUS_FLASK_SLOT - FAST_STATUS_START);
+        if let Some(catalog) = catalog.as_deref_mut() {
+            catalog.observe(process, &bytes);
+        }
+        let definition = u64_at(&bytes, STATUS_BUFF_DEFINITION_PTR - FAST_STATUS_START) as usize;
+        let total_time = f32_at(&bytes, STATUS_TOTAL_TIME - FAST_STATUS_START);
+        let time_left = f32_at(&bytes, STATUS_TIME_LEFT - FAST_STATUS_START);
+        let source = u32_at(&bytes, STATUS_SOURCE_ENTITY_ID - FAST_STATUS_START);
+        let slot = i16_at(&bytes, STATUS_FLASK_SLOT - FAST_STATUS_START);
 
         if source != probe.player_id
             || !(0..FLASK_SLOT_COUNT as i16).contains(&slot)
@@ -147,7 +354,7 @@ pub fn sample_flask_locks(process: &Process, probe: &mut FlaskLockProbe) -> io::
             || !(0.05..=60.0).contains(&total_time)
             || time_left <= 0.0
             || time_left > total_time + 0.25
-            || !plausible_ptr(definition)
+            || !valid_ptr(definition)
         {
             continue;
         }
@@ -169,6 +376,21 @@ pub fn sample_flask_locks(process: &Process, probe: &mut FlaskLockProbe) -> io::
         }
     }
 
+    // The flask guard is already decided. The remaining records contribute
+    // only to the catalog, even if an effect expires while they are read.
+    if let Some(catalog) = catalog {
+        for pointer in pointers {
+            let address = u64_at(pointer, 0) as usize;
+            if valid_ptr(address) {
+                if let Ok(bytes) =
+                    process.read_exact::<FAST_STATUS_LEN>(address + FAST_STATUS_START)
+                {
+                    catalog.observe(process, &bytes);
+                }
+            }
+        }
+    }
+
     Ok(FlaskLocks { slots })
 }
 
@@ -179,8 +401,8 @@ fn classify_flask_lock_definition(process: &Process, definition: usize) -> io::R
         return Ok(true);
     }
 
-    let name_ptr = read_u64_from(&definition_bytes, BUFF_DEFINITION_NAME_PTR) as usize;
-    if !plausible_ptr(name_ptr) {
+    let name_ptr = u64_at(&definition_bytes, BUFF_DEFINITION_NAME_PTR) as usize;
+    if !valid_ptr(name_ptr) {
         return Ok(false);
     }
     let name = read_utf16_z(process, name_ptr, MAX_BUFF_NAME_CHARS)?;
@@ -190,10 +412,7 @@ fn classify_flask_lock_definition(process: &Process, definition: usize) -> io::R
 }
 
 /// Full status reader used by --debug.
-pub fn sample_flask_effects(
-    process: &Process,
-    probe: &FlaskProbe,
-) -> io::Result<DebugFlaskEffects> {
+pub fn sample_flask_effects(process: &Process, probe: &FlaskProbe) -> io::Result<EffectsSnapshot> {
     let current_player_id = read_u32(process, probe.local_player + ENTITY_ID)?;
     if current_player_id != probe.player_id {
         return Err(io::Error::new(
@@ -203,34 +422,34 @@ pub fn sample_flask_effects(
     }
 
     let (first, count) = read_status_vector(process, probe.buffs_component)?;
-    let mut raw = Vec::with_capacity(count);
+    let mut effects = Vec::with_capacity(count);
 
     if count != 0 {
         let pointer_bytes = process.read_bytes(first, count * 8)?;
         for pointer in pointer_bytes.chunks_exact(8) {
             let effect_ptr =
                 u64::from_le_bytes(pointer.try_into().expect("8-byte pointer chunk")) as usize;
-            if plausible_ptr(effect_ptr) {
-                raw.push(read_debug_status_effect(process, effect_ptr));
+            if valid_ptr(effect_ptr) {
+                effects.push(read_status_effect(process, effect_ptr));
             }
         }
     }
 
-    Ok(DebugFlaskEffects {
+    Ok(EffectsSnapshot {
         status_effect_count: count,
-        raw,
+        effects,
     })
 }
 
-fn read_debug_status_effect(process: &Process, address: usize) -> DebugStatusEffect {
+fn read_status_effect(process: &Process, address: usize) -> StatusEffect {
     let bytes = process
         .read_bytes(address + FAST_STATUS_START, FAST_STATUS_LEN)
         .ok();
 
     let definition = bytes
         .as_ref()
-        .map(|data| read_u64_from(data, STATUS_BUFF_DEFINITION_PTR - FAST_STATUS_START) as usize)
-        .filter(|&value| plausible_ptr(value));
+        .map(|data| u64_at(data, STATUS_BUFF_DEFINITION_PTR - FAST_STATUS_START) as usize)
+        .filter(|&value| valid_ptr(value));
 
     let definition_name = definition.and_then(|definition| {
         read_definition_name(process, definition + BUFF_DEFINITION_NAME_PTR)
@@ -238,35 +457,45 @@ fn read_debug_status_effect(process: &Process, address: usize) -> DebugStatusEff
     let buff_type =
         definition.and_then(|definition| read_u8(process, definition + BUFF_DEFINITION_TYPE).ok());
 
-    DebugStatusEffect {
+    let source_skill = process
+        .read_i32(address + STATUS_SOURCE_SKILL)
+        .ok()
+        .map(|id| id as u32);
+
+    StatusEffect {
         definition_name,
+        definition,
         source_entity_id: bytes
             .as_ref()
-            .map(|data| read_u32_from(data, STATUS_SOURCE_ENTITY_ID - FAST_STATUS_START)),
+            .map(|data| u32_at(data, STATUS_SOURCE_ENTITY_ID - FAST_STATUS_START)),
         flask_slot: bytes
             .as_ref()
-            .map(|data| read_i16_from(data, STATUS_FLASK_SLOT - FAST_STATUS_START)),
+            .map(|data| i16_at(data, STATUS_FLASK_SLOT - FAST_STATUS_START)),
         buff_type,
         total_time: bytes
             .as_ref()
-            .map(|data| read_f32_from(data, STATUS_TOTAL_TIME - FAST_STATUS_START))
+            .map(|data| f32_at(data, STATUS_TOTAL_TIME - FAST_STATUS_START))
             .filter(|value| value.is_finite()),
         time_left: bytes
             .as_ref()
-            .map(|data| read_f32_from(data, STATUS_TIME_LEFT - FAST_STATUS_START))
+            .map(|data| f32_at(data, STATUS_TIME_LEFT - FAST_STATUS_START))
             .filter(|value| value.is_finite()),
+        charges: bytes
+            .as_ref()
+            .and_then(|data| u16::try_from(i16_at(data, STATUS_CHARGES - FAST_STATUS_START)).ok()),
+        source_skill,
     }
 }
 
 fn read_status_vector(process: &Process, buffs_component: usize) -> io::Result<(usize, usize)> {
     let header = process.read_bytes(buffs_component + BUFFS_STATUS_EFFECT_VECTOR, 16)?;
-    let first = read_u64_from(&header, 0) as usize;
-    let last = read_u64_from(&header, 8) as usize;
+    let first = u64_at(&header, 0) as usize;
+    let last = u64_at(&header, 8) as usize;
 
     if first == 0 && last == 0 {
         return Ok((0, 0));
     }
-    if !plausible_ptr(first) || last < first {
+    if !valid_ptr(first) || last < first {
         return Err(invalid("Buffs status-effect vector has an invalid range"));
     }
     let bytes = last - first;
@@ -283,7 +512,7 @@ fn read_status_vector(process: &Process, buffs_component: usize) -> io::Result<(
 fn read_definition_name(process: &Process, name_ptr_field: usize) -> Option<String> {
     let name_ptr = read_ptr(process, name_ptr_field)?;
     let name = read_utf16_z(process, name_ptr, MAX_BUFF_NAME_CHARS).ok()?;
-    if name.is_empty() || name.chars().any(char::is_control) {
+    if name.is_empty() || name.chars().any(|ch| ch.is_control() || ch == '\u{fffd}') {
         return None;
     }
     Some(name)
@@ -291,24 +520,7 @@ fn read_definition_name(process: &Process, name_ptr_field: usize) -> Option<Stri
 
 fn read_ptr(process: &Process, address: usize) -> Option<usize> {
     let value = process.read_u64(address).ok()? as usize;
-    plausible_ptr(value).then_some(value)
-}
-
-fn plausible_ptr(value: usize) -> bool {
-    value >= 0x1_0000
-}
-
-fn read_utf16_z(process: &Process, address: usize, max_units: usize) -> io::Result<String> {
-    let bytes = process.read_bytes(address, max_units.saturating_mul(2))?;
-    let units = bytes
-        .chunks_exact(2)
-        .map(|pair| u16::from_le_bytes([pair[0], pair[1]]))
-        .collect::<Vec<_>>();
-    let end = units
-        .iter()
-        .position(|&unit| unit == 0)
-        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "unterminated UTF-16 string"))?;
-    Ok(String::from_utf16_lossy(&units[..end]))
+    valid_ptr(value).then_some(value)
 }
 
 fn read_u8(process: &Process, address: usize) -> io::Result<u8> {
@@ -322,38 +534,127 @@ fn read_u32(process: &Process, address: usize) -> io::Result<u32> {
     ))
 }
 
-fn read_u64_from(bytes: &[u8], offset: usize) -> u64 {
-    u64::from_le_bytes(
-        bytes[offset..offset + 8]
-            .try_into()
-            .expect("validated 8-byte field"),
-    )
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn poe2_status_reads_empowerment_source_and_scopes_unattributed_counters() {
+        let process = Process::current_for_tests().unwrap();
+        let mut name = [0u16; MAX_BUFF_NAME_CHARS];
+        for (slot, unit) in name
+            .iter_mut()
+            .zip("display_num_empowered_attacks".encode_utf16())
+        {
+            *slot = unit;
+        }
+        let mut definition = [0u8; BUFF_DEFINITION_TYPE + 1];
+        definition[..8].copy_from_slice(&(name.as_ptr() as u64).to_le_bytes());
+        let mut status = [0u8; 0x50];
+        status[STATUS_BUFF_DEFINITION_PTR..STATUS_BUFF_DEFINITION_PTR + 8]
+            .copy_from_slice(&(definition.as_ptr() as u64).to_le_bytes());
+        status[STATUS_CHARGES..STATUS_CHARGES + 2].copy_from_slice(&3i16.to_le_bytes());
+        let skill_id = 0x8505_0040u32;
+        status[0x44..0x48].copy_from_slice(&skill_id.to_le_bytes());
+        // The following pointer bytes must not be interpreted as the skill ID.
+        status[0x48..].copy_from_slice(&0x0000_0079_d351_e283u64.to_le_bytes());
+        std::hint::black_box((&name, &definition, &status));
+        let mut effect = read_status_effect(&process, status.as_ptr() as usize);
+        assert_eq!(
+            effect.definition_name.as_deref(),
+            Some("display_num_empowered_attacks")
+        );
+        assert_eq!(effect.source_entity_id, Some(0));
+        assert_eq!(effect.source_skill, Some(skill_id));
+        assert_eq!(effect.charges, Some(3));
+        let matched = |id| Some(id == skill_id);
+        assert_eq!(effect.matches_source(646, matched), Some(true));
+        assert_eq!(
+            stack_count(&process, [&effect].into_iter(), |e| e
+                .matches_source(646, matched)),
+            Some(3)
+        );
+        assert_eq!(effect.matches_source(646, |_| Some(false)), Some(false));
+        assert_eq!(effect.matches_source(646, |_| None), None);
+        effect.source_entity_id = Some(646);
+        assert_eq!(effect.matches_source(646, matched), Some(true));
+        effect.source_entity_id = Some(647);
+        assert_eq!(effect.matches_source(646, matched), Some(false));
+        effect.source_entity_id = None;
+        assert_eq!(effect.matches_source(646, matched), None);
+        effect.source_entity_id = Some(0);
+        effect.source_skill = None;
+        assert_eq!(effect.matches_source(646, matched), None);
+    }
+
+    #[test]
+    fn independent_stacks_require_the_merge_mode_and_an_explicit_multistack_cap() {
+        let mut metadata = [0; STACK_METADATA_LEN];
+        metadata[0] = 1;
+        assert!(!independent_stacks(&metadata));
+        metadata[BUFF_DEFINITION_MAX_STACKS - BUFF_DEFINITION_MERGE_MODE] = 10;
+        assert!(independent_stacks(&metadata));
+        metadata[0] = 4;
+        metadata[BUFF_DEFINITION_TYPE - BUFF_DEFINITION_MERGE_MODE] = 1;
+        assert!(!independent_stacks(&metadata));
+    }
+
+    #[test]
+    fn incomplete_status_reads_cannot_clear_grace_period() {
+        let mut effects = EffectsSnapshot {
+            status_effect_count: 1,
+            effects: Vec::new(),
+        };
+        assert_eq!(effects.grace_period(), None);
+        effects.effects.push(StatusEffect {
+            definition_name: Some("grace_period".into()),
+            definition: None,
+            source_entity_id: None,
+            flask_slot: None,
+            buff_type: None,
+            total_time: None,
+            time_left: None,
+            charges: None,
+            source_skill: None,
+        });
+        assert_eq!(effects.grace_period(), Some(true));
+        effects.effects[0].definition_name = Some("cutscene_grace_period".into());
+        assert_eq!(effects.grace_period(), Some(true));
+        effects.effects[0].definition_name = Some("flask_effect_life".into());
+        assert_eq!(effects.grace_period(), Some(false));
+    }
 }
 
-fn read_u32_from(bytes: &[u8], offset: usize) -> u32 {
-    u32::from_le_bytes(
-        bytes[offset..offset + 4]
-            .try_into()
-            .expect("validated 4-byte field"),
-    )
-}
+#[cfg(test)]
+mod command_tests {
+    use super::*;
 
-fn read_i16_from(bytes: &[u8], offset: usize) -> i16 {
-    i16::from_le_bytes(
-        bytes[offset..offset + 2]
-            .try_into()
-            .expect("validated 2-byte field"),
-    )
-}
+    #[test]
+    fn command_buff_gate_matches_definitions_and_rejects_incomplete_effects() {
+        let process = Process::current_for_tests().unwrap();
+        let definitions = [[0u8; 8]; 3];
+        let mut first = [0u8; STATUS_BUFF_DEFINITION_PTR + 8];
+        let mut second = first;
+        first[STATUS_BUFF_DEFINITION_PTR..]
+            .copy_from_slice(&(definitions[0].as_ptr() as u64).to_le_bytes());
+        second[STATUS_BUFF_DEFINITION_PTR..]
+            .copy_from_slice(&(definitions[1].as_ptr() as u64).to_le_bytes());
+        let effects = [first.as_ptr() as u64, second.as_ptr() as u64];
+        let header = [
+            effects.as_ptr() as u64,
+            effects.as_ptr() as u64 + std::mem::size_of_val(&effects) as u64,
+        ];
+        let address = header.as_ptr() as usize;
+        assert!(
+            has_definition_in_vector(&process, address, definitions[0].as_ptr() as usize).unwrap()
+        );
+        assert!(
+            !has_definition_in_vector(&process, address, definitions[2].as_ptr() as usize).unwrap()
+        );
 
-fn read_f32_from(bytes: &[u8], offset: usize) -> f32 {
-    f32::from_le_bytes(
-        bytes[offset..offset + 4]
-            .try_into()
-            .expect("validated 4-byte field"),
-    )
-}
-
-fn invalid(message: impl Into<String>) -> io::Error {
-    io::Error::new(io::ErrorKind::InvalidData, message.into())
+        second[STATUS_BUFF_DEFINITION_PTR..].fill(0);
+        assert!(
+            has_definition_in_vector(&process, address, definitions[0].as_ptr() as usize).is_err()
+        );
+    }
 }

@@ -18,6 +18,7 @@ enum Reader {
 pub struct GameSession {
     reader: Reader,
     snapshot: GameSnapshot,
+    poe2_observed: Vec<(String, bool)>,
 }
 
 impl GameSession {
@@ -29,6 +30,7 @@ impl GameSession {
         Ok(Self {
             reader,
             snapshot: GameSnapshot::default(),
+            poe2_observed: Vec::new(),
         })
     }
 
@@ -36,6 +38,7 @@ impl GameSession {
     /// a refresh, and no optional state is read unless explicitly requested.
     pub fn begin_tick(&mut self) {
         self.snapshot.begin_tick();
+        self.poe2_observed.clear();
         if let Reader::Poe1(adapter) = &mut self.reader {
             adapter.begin_tick();
         }
@@ -72,10 +75,10 @@ impl GameSession {
         }
     }
 
-    pub fn poe1_character_name(&self, process: &Process) -> io::Result<String> {
+    pub fn character_name(&self, process: &Process) -> io::Result<String> {
         match &self.reader {
             Reader::Poe1(adapter) => adapter.character_name(process),
-            Reader::Poe2(_) => Err(unsupported()),
+            Reader::Poe2(adapter) => adapter.character_name(process),
         }
     }
 
@@ -232,6 +235,10 @@ impl GameSession {
         }
     }
 
+    pub(crate) fn observe_poe2_buffs(&mut self, observations: Vec<(String, bool)>) {
+        self.poe2_observed = observations;
+    }
+
     pub(crate) fn observed_buff_names(&self) -> impl Iterator<Item = (&str, bool)> {
         let effects = match &self.reader {
             Reader::Poe1(adapter) => adapter.sampled_effects(),
@@ -241,6 +248,11 @@ impl GameSession {
             .into_iter()
             .flat_map(|sample| &sample.effects)
             .map(|effect| (effect.name.as_str(), effect.has_stack_counter()))
+            .chain(
+                self.poe2_observed
+                    .iter()
+                    .map(|(name, stackable)| (name.as_str(), *stackable)),
+            )
     }
 
     pub(crate) fn poe1_stack_stats(
@@ -283,6 +295,16 @@ impl GameSession {
         }
     }
 
+    pub(crate) fn poe2_hotbar_readiness(
+        &mut self,
+        process: &Process,
+    ) -> io::Result<(&Poe2Probe, usize)> {
+        match &mut self.reader {
+            Reader::Poe2(adapter) => adapter.hotbar_readiness(process),
+            Reader::Poe1(_) => Err(unsupported()),
+        }
+    }
+
     pub fn into_poe2_probe(self) -> io::Result<Poe2Probe> {
         match self.reader {
             Reader::Poe2(adapter) => Ok(adapter.into_probe()),
@@ -300,8 +322,9 @@ fn unsupported() -> io::Error {
 
 #[cfg(test)]
 mod tests {
-    use super::unsupported;
     use std::io;
+
+    use super::unsupported;
 
     #[test]
     fn unsupported_capability_is_an_explicit_error() {

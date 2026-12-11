@@ -163,9 +163,11 @@ fn invalid(message: impl Into<String>) -> io::Error {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
-    use crate::input::{KeyBinding, KeyModifier};
     use std::io::Cursor;
+
+    use crate::input::{KeyBinding, KeyModifier};
+
+    use super::*;
 
     const EXAMPLE: &str = "[ACTION_KEYS]\nuse_flask_in_slot1=49\nuse_flask_in_slot2=50\nuse_flask_in_slot3=51\nuse_flask_in_slot4=52\nuse_flask_in_slot5=53\n";
 

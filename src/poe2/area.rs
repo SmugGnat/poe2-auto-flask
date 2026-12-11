@@ -1,11 +1,12 @@
 //! PoE2 WorldData/WorldArea reader. Shared area data lives at crate::area.
 use std::io;
 
-use super::layout::prioritized_offsets;
-use super::offsets::area::*;
-use super::Probe;
 use crate::area::AreaInfo;
 use crate::process::Process;
+
+use super::memory::prioritized_offsets;
+use super::offsets::area::*;
+use super::Probe;
 
 // Primary WorldData offset with a narrow pointer-aligned fallback window for layout drift.
 

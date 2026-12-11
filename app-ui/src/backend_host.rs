@@ -9,10 +9,12 @@ use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
-use poe2_auto_flask::backend;
 use poe2_auto_flask::poe1::skills::SkillId;
-use poe2_auto_flask::runtime::{BackendCommand, BackendControl, BackendStatus, Connection};
+use poe2_auto_flask::runtime::{
+    BackendCommand, BackendControl, BackendStatus, Connection, ObservedBuffs,
+};
 use poe2_auto_flask::telemetry::{Pool, Reader, Snapshot};
+use poe2_auto_flask::{backend, game::Game};
 use slint::ComponentHandle;
 
 use crate::{AppWindow, DetectedSkills, Editor};
@@ -27,6 +29,7 @@ struct SkillRequest {
 struct DisplayState {
     backend: Option<BackendStatus>,
     telemetry: Option<Snapshot>,
+    presentation_buffs: ObservedBuffs,
     skill_request: SkillRequest,
 }
 
@@ -87,6 +90,7 @@ impl BackendHost {
         options: backend::Options,
         window: &AppWindow,
         editor: &Rc<RefCell<Editor>>,
+        window_open: Arc<AtomicBool>,
     ) -> io::Result<Self> {
         let (control, events, commands) = BackendControl::supervised();
         let (done_tx, done_rx) = mpsc::channel();
@@ -148,7 +152,10 @@ impl BackendHost {
                     editor.rule_preview.invalidate();
                     ui.set_rule_feedback("".into());
                 }
-                editor.backend_status = state.backend;
+                editor.backend_status = state.backend.map(|mut status| {
+                    status.seen_buffs.merge(&state.presentation_buffs);
+                    status
+                });
                 editor.update_backend_state(&ui);
                 drop(editor);
                 let sample = state.telemetry.as_ref();
@@ -187,134 +194,175 @@ impl BackendHost {
         });
         let under_wine = poe2_auto_flask::platform::running_under_wine();
         let update_pending = Arc::new(AtomicBool::new(false));
-        let bridge =
-            match thread::Builder::new()
-                .name("backend-status".into())
-                .spawn(move || {
-                    let mut status: Option<BackendStatus> = None;
-                    let mut reader = None;
-                    let mut target = None;
-                    let mut next_sample = Instant::now();
-                    let mut last_skill_request = SkillRequest::default();
-                    loop {
-                        let active = visible.load(Ordering::Acquire);
-                        let sample_due = active && target.is_some();
-                        let event = if sample_due {
-                            events
-                                .recv_timeout(next_sample.saturating_duration_since(Instant::now()))
-                        } else {
-                            events
-                                .recv()
-                                .map_err(|_| mpsc::RecvTimeoutError::Disconnected)
-                        };
-                        let mut changed = false;
-                        match event {
-                            Ok(state) => {
-                                let next_target = if state.connection == Connection::Connected {
-                                    state.game.zip(state.process_id)
-                                } else {
-                                    None
-                                };
-                                let mut display = latest.lock().unwrap();
-                                changed = display.backend.as_ref() != Some(&state);
-                                display.backend = Some(state.clone());
-                                if next_target != target {
-                                    target = next_target;
-                                    reader = None;
-                                    display.telemetry = None;
-                                    next_sample = Instant::now();
-                                }
-                                status = Some(state);
-                            }
-                            Err(mpsc::RecvTimeoutError::Timeout) => {}
-                            Err(mpsc::RecvTimeoutError::Disconnected) => break,
-                        }
-                        // This bridge owns its own read-only session. The automation
-                        // thread never waits for a presentation read or render.
-                        let skill_request = latest.lock().unwrap().skill_request;
-                        if skill_request != last_skill_request {
-                            last_skill_request = skill_request;
-                            if skill_request.active {
+        let bridge = match thread::Builder::new()
+            .name("backend-status".into())
+            .spawn(move || {
+                let mut status: Option<BackendStatus> = None;
+                let mut reader = None;
+                let mut target = None;
+                let mut next_sample = Instant::now();
+                let mut last_skill_request = SkillRequest::default();
+                let capture_covered = |status: Option<&BackendStatus>| {
+                    window_open.load(Ordering::Acquire)
+                        && status.is_some_and(|status| {
+                            status.connection == Connection::Connected
+                                && status.game == Some(Game::Poe2)
+                                && status.focused
+                                && !status.enabled
+                        })
+                };
+                loop {
+                    let active = visible.load(Ordering::Acquire);
+                    let sample_due =
+                        (active || capture_covered(status.as_ref())) && target.is_some();
+                    let event = if sample_due {
+                        events.recv_timeout(next_sample.saturating_duration_since(Instant::now()))
+                    } else {
+                        events
+                            .recv()
+                            .map_err(|_| mpsc::RecvTimeoutError::Disconnected)
+                    };
+                    let mut changed = false;
+                    match event {
+                        Ok(state) => {
+                            let next_target = if state.connection == Connection::Connected {
+                                state.game.zip(state.process_id)
+                            } else {
+                                None
+                            };
+                            let mut display = latest.lock().unwrap();
+                            changed = display.backend.as_ref() != Some(&state);
+                            display.backend = Some(state.clone());
+                            if next_target != target {
+                                target = next_target;
+                                reader = None;
+                                display.telemetry = None;
+                                display.presentation_buffs = ObservedBuffs::default();
                                 next_sample = Instant::now();
                             }
+                            status = Some(state);
                         }
-                        if visible.load(Ordering::Acquire) && Instant::now() >= next_sample {
-                            if let Some((game, pid)) = target {
-                                if reader.is_none() {
-                                    reader = Reader::open(game, pid).ok();
-                                }
-                                let mut sample = reader
-                                    .as_mut()
-                                    .and_then(|r| r.sample(skill_request.active).ok());
-                                let retry = if sample.is_some() {
-                                    500
-                                } else if reader.is_some() {
-                                    1500
-                                } else {
-                                    5000
-                                };
-                                next_sample = Instant::now() + Duration::from_millis(retry);
-                                let mut display = latest.lock().unwrap();
-                                // A scan started before leaving or reopening Skills
-                                // cannot supply the result for the new view.
-                                if skill_request != display.skill_request {
-                                    if let Some(sample) = &mut sample {
-                                        sample.present_skills = None;
-                                    }
-                                }
-                                let sample = if visible.load(Ordering::Acquire) {
-                                    sample
-                                } else {
-                                    None
-                                };
-                                changed |= display.telemetry != sample;
-                                display.telemetry = sample;
-                            }
-                        }
-                        let finished = under_wine
-                            && status
-                                .as_ref()
-                                .is_some_and(|s| s.connection == Connection::Exited);
-                        if !(finished || changed && visible.load(Ordering::Acquire)) {
-                            continue;
-                        }
-                        if update_pending.swap(true, Ordering::AcqRel) {
-                            continue;
-                        }
-                        let weak_ui = weak_ui.clone();
-                        let ui_latest = latest.clone();
-                        let ui_pending = update_pending.clone();
-                        if slint::invoke_from_event_loop(move || {
-                            ui_pending.store(false, Ordering::Release);
-                            if let Some(ui) = weak_ui.upgrade() {
-                                if ui.get_presentation_active() {
-                                    ui.invoke_refresh_backend();
-                                }
-                                let finished =
-                                    ui_latest.lock().unwrap().backend.as_ref().is_some_and(
-                                        |state| {
-                                            state.connection
-                                                == poe2_auto_flask::runtime::Connection::Exited
-                                        },
-                                    );
-                                if finished && under_wine {
-                                    let _ = slint::quit_event_loop();
-                                }
-                            }
-                        })
-                        .is_err()
-                        {
-                            break;
+                        Err(mpsc::RecvTimeoutError::Timeout) => {}
+                        Err(mpsc::RecvTimeoutError::Disconnected) => break,
+                    }
+                    // This bridge owns its own read-only session. The automation
+                    // thread never waits for a presentation read or render.
+                    let skill_request = latest.lock().unwrap().skill_request;
+                    if skill_request != last_skill_request {
+                        last_skill_request = skill_request;
+                        if skill_request.active {
+                            next_sample = Instant::now();
                         }
                     }
-                }) {
-                Ok(bridge) => bridge,
-                Err(error) => {
-                    let _ = commands.send(BackendCommand::Shutdown);
-                    let _ = worker.join();
-                    return Err(error);
+                    if visible.load(Ordering::Acquire) && Instant::now() >= next_sample {
+                        if let Some((game, pid)) = target {
+                            if reader.is_none() {
+                                reader = Reader::open(game, pid).ok();
+                            }
+                            let mut sample = reader
+                                .as_mut()
+                                .and_then(|r| r.sample(skill_request.active).ok());
+                            let retry = if sample.is_some() {
+                                500
+                            } else if reader.is_some() {
+                                1500
+                            } else {
+                                5000
+                            };
+                            let observed = if game == poe2_auto_flask::game::Game::Poe2
+                                && sample.is_some()
+                                && !status.as_ref().is_some_and(|s| s.enabled && s.focused)
+                            {
+                                reader.as_mut().and_then(|r| r.poe2_buff_catalog().ok())
+                            } else {
+                                None
+                            };
+                            next_sample = Instant::now() + Duration::from_millis(retry);
+                            let mut display = latest.lock().unwrap();
+                            // A scan started before leaving or reopening Skills
+                            // cannot supply the result for the new view.
+                            if skill_request != display.skill_request {
+                                if let Some(sample) = &mut sample {
+                                    sample.present_skills = None;
+                                }
+                            }
+                            let sample = if visible.load(Ordering::Acquire) {
+                                sample
+                            } else {
+                                None
+                            };
+                            if visible.load(Ordering::Acquire) {
+                                if let Some(observed) = observed {
+                                    changed |= display.presentation_buffs.merge(&observed);
+                                }
+                            }
+                            changed |= display.telemetry != sample;
+                            display.telemetry = sample;
+                        }
+                    } else if capture_covered(status.as_ref()) && Instant::now() >= next_sample {
+                        // Keep collecting just the PoE2 buff catalog while the game
+                        // covers the open app and automation is off. No UI refresh.
+                        if let Some((game, pid)) = target {
+                            if reader.is_none() {
+                                reader = Reader::open(game, pid).ok();
+                            }
+                            let observed = reader.as_mut().and_then(|r| r.poe2_buff_catalog().ok());
+                            let interval = if observed.is_some() { 500 } else { 1500 };
+                            next_sample = Instant::now() + Duration::from_millis(interval);
+                            if let Some(observed) =
+                                observed.filter(|_| capture_covered(status.as_ref()))
+                            {
+                                latest.lock().unwrap().presentation_buffs.merge(&observed);
+                            }
+                        }
+                    }
+                    let finished = under_wine
+                        && status
+                            .as_ref()
+                            .is_some_and(|s| s.connection == Connection::Exited);
+                    if !(finished || changed && visible.load(Ordering::Acquire)) {
+                        continue;
+                    }
+                    if update_pending.swap(true, Ordering::AcqRel) {
+                        continue;
+                    }
+                    let weak_ui = weak_ui.clone();
+                    let ui_latest = latest.clone();
+                    let ui_pending = update_pending.clone();
+                    if slint::invoke_from_event_loop(move || {
+                        ui_pending.store(false, Ordering::Release);
+                        if let Some(ui) = weak_ui.upgrade() {
+                            if ui.get_presentation_active() {
+                                ui.invoke_refresh_backend();
+                            }
+                            let finished =
+                                ui_latest
+                                    .lock()
+                                    .unwrap()
+                                    .backend
+                                    .as_ref()
+                                    .is_some_and(|state| {
+                                        state.connection
+                                            == poe2_auto_flask::runtime::Connection::Exited
+                                    });
+                            if finished && under_wine {
+                                let _ = slint::quit_event_loop();
+                            }
+                        }
+                    })
+                    .is_err()
+                    {
+                        break;
+                    }
                 }
-            };
+            }) {
+            Ok(bridge) => bridge,
+            Err(error) => {
+                let _ = commands.send(BackendCommand::Shutdown);
+                let _ = worker.join();
+                return Err(error);
+            }
+        };
         Ok(Self {
             commands,
             completion: done_rx,

@@ -2,13 +2,14 @@
 //! validated effective per-use cost. Automation refuses unverified costs.
 use std::io;
 
+use crate::entity::resolve_component;
+use crate::process::Process;
+
 use super::charge_cost;
 use super::offsets::*;
 use super::recovery::RecoveryKind;
 use super::types::{FlaskType, UniqueFlask};
 use super::{invalid, plausible_ptr, read_metadata, read_ptr, Probe};
-use crate::entity::resolve_component;
-use crate::process::Process;
 
 pub const FLASK_SLOT_COUNT: usize = 5;
 const MAX_INVENTORIES: usize = 256;

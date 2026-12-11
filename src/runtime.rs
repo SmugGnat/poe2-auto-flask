@@ -54,6 +54,14 @@ impl ObservedBuffs {
         true
     }
 
+    pub fn merge(&mut self, other: &Self) -> bool {
+        let mut changed = false;
+        for (name, &stackable) in other.0.iter() {
+            changed |= self.include(name, stackable);
+        }
+        changed
+    }
+
     pub fn names(&self, stackable_only: bool) -> impl Iterator<Item = &str> {
         self.0
             .iter()

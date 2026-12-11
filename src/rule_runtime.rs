@@ -3,22 +3,27 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::io;
 use std::time::{Duration, Instant};
 
+pub use poe2::flasks::FLASK_SLOT_NAMES as POE2_FLASK_SLOT_NAMES;
+
 use crate::action::ActionKind;
 use crate::action::{dispatch, ActionRequest, Dispatch, DispatchError};
 use crate::area::AreaInfo;
 use crate::game::Game;
-use crate::game_state::LiveVitals;
+pub use crate::game_state::MovementState;
+use crate::game_state::{LiveVitals, VitalPool};
 use crate::input::{AutomationKey, KeyBinding};
+use crate::movement::{RunTracker, SAMPLE_MAX_GAP};
 use crate::poe1::{
     activation::ActivationGuard,
     buffs::{fortification_count, stack_stat_id, Effect, EffectsSnapshot, EXERTED_ATTACKS_BUFF},
     flasks::{FlaskSnapshot, FLASK_SLOT_COUNT},
-    movement::{RunTracker, RUN_ANIMATION_ID, SAMPLE_MAX_GAP},
+    movement::RUN_ANIMATION_ID,
     nearby::NearbySnapshot,
     offering::{Deployment, OwnedBuffRead, OwnedEntities},
-    skills::{DeploymentSkill, NamedSkills, SkillReadiness},
+    skills::{DeploymentSkill, NamedSkills, SkillReadiness as Poe1Readiness},
     types::FlaskType,
 };
+use crate::poe2;
 use crate::process::Process;
 use crate::rules::{
     stack_buff_id, Branch, Condition, Field, Match, MovementGate, MovementMode, RuleSettings,
@@ -82,11 +87,14 @@ impl RuleRuntime {
     }
 
     pub(crate) fn sample_movement(&mut self, animation: Option<i32>, now: Instant) {
-        let running_for = self.run_tracker.running_for(animation, now);
-        self.movement = animation.map(|id| MovementSample {
-            running: id == RUN_ANIMATION_ID,
-            running_for,
-        });
+        self.sample_movement_state(animation.map(poe1_movement), now);
+    }
+
+    pub(crate) fn sample_movement_state(&mut self, state: Option<MovementState>, now: Instant) {
+        let running_for = self
+            .run_tracker
+            .running_for(state == Some(MovementState::Running), now);
+        self.movement = state.map(|state| MovementSample { state, running_for });
     }
 
     pub(crate) fn reset_movement(&mut self) {
@@ -115,7 +123,7 @@ impl RuleRuntime {
         context: RuleTick<'_>,
         mut skill_allowed: impl FnMut(&str) -> bool,
     ) -> Result<Option<RuleDispatch>, DispatchError> {
-        if !self.active() || !custom_input_available(context.game) {
+        if !self.active() {
             return Ok(None);
         }
         let RuleTick {
@@ -225,7 +233,7 @@ impl RuleRuntime {
                         .and_then(|sample| sample.running_for);
                     let movement = fresh.session.poe1_verify_animation(process).ok().map(|id| {
                         MovementSample {
-                            running: id == RUN_ANIMATION_ID,
+                            state: poe1_movement(id),
                             running_for,
                         }
                     });
@@ -268,12 +276,185 @@ impl RuleRuntime {
             }
         }
     }
+
+    pub(crate) fn tick_poe2(&mut self, context: Poe2RuleTick<'_>) -> Result<(), DispatchError> {
+        let Poe2RuleTick {
+            process,
+            session,
+            vitals,
+            area,
+            bindings,
+            mut flasks,
+            now,
+        } = context;
+        if !self.active() {
+            return Ok(());
+        }
+        let poe2::bindings::GameBindings::Keyboard {
+            life,
+            mana,
+            skills: keys,
+            ..
+        } = bindings.current()
+        else {
+            return Ok(());
+        };
+        let flask_keys = [*life, *mana];
+        let mut sample = Observation::new(Game::Poe2, process, session, vitals, area);
+        let candidate = self
+            .settings
+            .rules
+            .iter()
+            .zip(&self.keys)
+            .filter(|(rule, _)| rule.enabled)
+            .find_map(|(rule, keys_for_rule)| {
+                rule.branches
+                    .iter()
+                    .zip(keys_for_rule)
+                    .find_map(|(branch, &key)| {
+                        let elapsed = self
+                            .last_dispatch
+                            .get(&rule.id)
+                            .map_or(Duration::MAX, |last| now.saturating_duration_since(*last));
+                        if elapsed < Duration::from_millis(u64::from(branch.action.interval_ms))
+                            || key.is_some_and(|key| flask_keys.contains(&key))
+                            || movement_matches(branch.action.movement, self.movement) != Match::Yes
+                        {
+                            return None;
+                        }
+                        let action = if let Some(number) = branch.action.flask_slot {
+                            let slot = usize::from(number.checked_sub(1)?);
+                            let key = *flask_keys.get(slot)?;
+                            if !flasks.ready(slot, vitals) {
+                                return None;
+                            }
+                            ActionRequest::flask(slot, key)
+                        } else {
+                            ActionRequest::skill(key?)
+                        };
+                        if branch.evaluate(|condition| sample.read(condition)) != Match::Yes {
+                            return None;
+                        }
+                        if action.kind == ActionKind::Skill {
+                            let index = poe2::hotbar::binding_index(keys, action.binding)?;
+                            if sample.poe2_skill_readiness(&branch.action.skill, Some(index))
+                                != Some(SkillReadiness::Usable)
+                            {
+                                return None;
+                            }
+                        }
+                        Some((rule.id, &rule.name, branch, action))
+                    })
+            });
+        let Some((id, name, branch, action)) = candidate else {
+            return Ok(());
+        };
+        let result = dispatch(process, action, || {
+            let probe = session.poe2_probe()?;
+            let fresh_vitals = poe2::sample_vitals(process, probe)?;
+            if fresh_vitals.health.current <= 0
+                || !bindings.is_current()
+                || poe2::hotbar::chat_active(process, probe)?
+            {
+                return Ok(None);
+            }
+            let current_area = poe2::area::resolve_area_info(process, probe)?;
+            if current_area != *area {
+                return Ok(None);
+            }
+            let effects = poe2::buffs::player_effects(process, probe)?;
+            if effects.grace_period() != Some(false) {
+                return Ok(None);
+            }
+            let mut fresh = Observation::new(Game::Poe2, process, session, fresh_vitals, area);
+            fresh.poe2.effects = Some(Some(effects));
+            if branch.evaluate(|condition| fresh.read(condition)) != Match::Yes {
+                return Ok(None);
+            }
+            let weapon_set = match action.kind {
+                ActionKind::Skill => {
+                    let probe = fresh.session.poe2_probe()?;
+                    let Some(weapon_set) = poe2::skills::current_weapon_set(process, probe) else {
+                        return Ok(None);
+                    };
+                    Some(weapon_set)
+                }
+                ActionKind::Flask { .. } => None,
+            };
+            let probe = fresh.session.poe2_probe()?;
+            if branch.action.movement.enabled {
+                let running_for = self
+                    .movement
+                    .filter(|_| now.elapsed() <= SAMPLE_MAX_GAP)
+                    .and_then(|sample| sample.running_for);
+                let movement = poe2::movement::read(process, probe)
+                    .ok()
+                    .map(|state| MovementSample { state, running_for });
+                if movement_matches(branch.action.movement, movement) != Match::Yes {
+                    self.run_tracker.reset();
+                    self.movement = None;
+                    return Ok(None);
+                }
+            }
+            let final_vitals = poe2::sample_vitals(process, probe)?;
+            if final_vitals.health.current <= 0
+                || !bindings.is_current()
+                || weapon_set.is_some_and(|set| {
+                    poe2::skills::current_weapon_set(process, probe) != Some(set)
+                })
+                || poe2::hotbar::chat_active(process, probe)?
+            {
+                return Ok(None);
+            }
+            fresh.vitals = final_vitals;
+            fresh.poe2.refresh_action();
+            if branch.evaluate(|condition| fresh.read(condition)) != Match::Yes {
+                return Ok(None);
+            }
+            let ready = match action.kind {
+                ActionKind::Skill => {
+                    poe2::hotbar::binding_index(keys, action.binding).is_some_and(|index| {
+                        fresh.poe2_skill_readiness(&branch.action.skill, Some(index))
+                            == Some(SkillReadiness::Usable)
+                    })
+                }
+                ActionKind::Flask { slot } => {
+                    flasks.verify(process, fresh.session.poe2_probe()?, slot, final_vitals)?
+                }
+            };
+            Ok(ready.then_some(()))
+        });
+        if let ActionKind::Flask { slot } = action.kind {
+            if matches!(
+                result,
+                Ok(Dispatch::Sent { .. }) | Err(DispatchError::Input(_))
+            ) {
+                flasks.mark_fired(slot);
+            }
+        }
+        if matches!(result, Err(DispatchError::Input(_))) {
+            self.last_dispatch.insert(id, Instant::now());
+        }
+        if let Dispatch::Sent { sent_at, .. } = result? {
+            self.last_dispatch.insert(id, sent_at);
+            println!("Rule {name} -> {}", action.binding.label());
+        }
+        Ok(())
+    }
 }
 
 #[derive(Clone, Copy)]
 struct MovementSample {
-    running: bool,
+    state: MovementState,
     running_for: Option<Duration>,
+}
+
+fn poe1_movement(animation: i32) -> MovementState {
+    if animation == RUN_ANIMATION_ID {
+        MovementState::Running
+    } else {
+        MovementState::NotRunning
+    }
 }
 
 fn movement_matches(gate: MovementGate, sample: Option<MovementSample>) -> Match {
@@ -283,9 +464,12 @@ fn movement_matches(gate: MovementGate, sample: Option<MovementSample>) -> Match
     let Some(sample) = sample else {
         return Match::Unavailable;
     };
-    match gate.mode {
-        MovementMode::NotMoving if !sample.running => Match::Yes,
-        MovementMode::Moving if sample.running => {
+    match (gate.mode, sample.state) {
+        (
+            MovementMode::NotMoving,
+            MovementState::Idle | MovementState::SprintEnding | MovementState::NotRunning,
+        ) => Match::Yes,
+        (MovementMode::Moving, MovementState::Running) => {
             if gate.min_run_ms == 0 {
                 return Match::Yes;
             }
@@ -301,10 +485,6 @@ fn movement_matches(gate: MovementGate, sample: Option<MovementSample>) -> Match
     }
 }
 
-pub const fn custom_input_available(game: Game) -> bool {
-    matches!(game, Game::Poe1)
-}
-
 pub(crate) struct RuleTick<'a> {
     pub game: Game,
     pub process: &'a Process,
@@ -314,6 +494,16 @@ pub(crate) struct RuleTick<'a> {
     pub reserved: &'a [KeyBinding],
     pub flask_keys: &'a [KeyBinding; FLASK_SLOT_COUNT],
     pub flask_guard: &'a mut ActivationGuard,
+    pub now: Instant,
+}
+
+pub(crate) struct Poe2RuleTick<'a> {
+    pub process: &'a Process,
+    pub session: &'a mut GameSession,
+    pub vitals: LiveVitals,
+    pub area: &'a AreaInfo,
+    pub bindings: &'a poe2::bindings::BindingManager,
+    pub flasks: poe2::automation::RuleFlasks<'a>,
     pub now: Instant,
 }
 
@@ -334,6 +524,37 @@ fn flask_blocker(flasks: &FlaskSnapshot, slot: usize, active: bool) -> Option<&'
     }
 }
 
+enum NearbyReading {
+    Poe1(NearbySnapshot),
+    Poe2(poe2::entities::Nearby),
+}
+
+pub(crate) struct OwnedReading {
+    count: usize,
+    buffs: BTreeSet<String>,
+    buff_counts: BTreeMap<String, usize>,
+}
+
+impl From<OwnedEntities> for OwnedReading {
+    fn from(value: OwnedEntities) -> Self {
+        Self {
+            count: value.count,
+            buffs: value.buffs,
+            buff_counts: value.buff_counts,
+        }
+    }
+}
+
+impl From<poe2::entities::Owned> for OwnedReading {
+    fn from(value: poe2::entities::Owned) -> Self {
+        Self {
+            count: value.count,
+            buffs: value.buff_counts.keys().cloned().collect(),
+            buff_counts: value.buff_counts,
+        }
+    }
+}
+
 pub(crate) struct Observation<'a> {
     game: Game,
     process: &'a Process,
@@ -341,15 +562,16 @@ pub(crate) struct Observation<'a> {
     vitals: LiveVitals,
     area: &'a AreaInfo,
     effects: Option<Option<EffectsSnapshot>>,
+    poe2: poe2::observations::Observations,
     stack_stats: Option<Option<BTreeMap<u32, i32>>>,
-    poe2_effects: Option<Option<Vec<crate::poe2::buffs::DebugStatusEffect>>>,
-    nearby: Option<Option<NearbySnapshot>>,
+    nearby: Option<Option<NearbyReading>>,
+    nearby_error: Option<String>,
     owned_count: Option<Option<usize>>,
     entity_buff_read: OwnedBuffRead,
-    owned_buffs: Option<Option<OwnedEntities>>,
+    owned_buffs: Option<Option<OwnedReading>>,
     deployment_skills: Option<Option<Vec<DeploymentSkill>>>,
     deployments: Option<Option<BTreeMap<Deployment, usize>>>,
-    deployment_buffs: BTreeMap<Vec<u16>, Option<OwnedEntities>>,
+    deployment_buffs: BTreeMap<Vec<u16>, Option<OwnedReading>>,
     skills: Option<Option<NamedSkills>>,
 }
 
@@ -368,9 +590,10 @@ impl<'a> Observation<'a> {
             vitals,
             area,
             effects: None,
+            poe2: Default::default(),
             stack_stats: None,
-            poe2_effects: None,
             nearby: None,
+            nearby_error: None,
             owned_count: None,
             entity_buff_read: OwnedBuffRead::Names,
             owned_buffs: None,
@@ -387,34 +610,111 @@ impl<'a> Observation<'a> {
             .as_ref()
     }
 
-    fn poe2_effects(&mut self) -> Option<&[crate::poe2::buffs::DebugStatusEffect]> {
-        self.poe2_effects
-            .get_or_insert_with(|| {
-                let probe = self.session.poe2_probe().ok()?;
-                let buffs = crate::poe2::buffs::resolve_flask_probe(self.process, probe).ok()?;
-                let sample = crate::poe2::buffs::sample_flask_effects(self.process, &buffs).ok()?;
-                // The diagnostics reader can return partial output. Allow
-                // negative and count comparisons only on a complete read.
-                if sample.status_effect_count != sample.raw.len()
-                    || sample
-                        .raw
-                        .iter()
-                        .any(|effect| effect.definition_name.is_none())
-                {
-                    return None;
-                }
-                crate::poe2::sample_vitals(self.process, probe).ok()?;
-                Some(sample.raw)
-            })
-            .as_deref()
+    fn poe2_effect_sample(&mut self) -> Option<&poe2::buffs::EffectsSnapshot> {
+        self.poe2.effect_sample(self.process, self.session)
     }
 
-    fn owned_buffs(&mut self) -> Option<&OwnedEntities> {
-        if self.owned_buffs.is_none() {
-            let sample = self
+    fn poe2_skills(&mut self) -> Option<&poe2::skills::Skills> {
+        self.poe2.skills(self.process, self.session)
+    }
+
+    fn poe2_command_cooldown(
+        &mut self,
+        id: &str,
+    ) -> Option<&Result<Option<poe2::commands::CommandCooldown>, String>> {
+        self.poe2.command_cooldown(self.process, self.session, id)
+    }
+
+    fn poe2_uses_remaining(&mut self, id: &str) -> Option<u32> {
+        self.poe2.uses_remaining(self.process, self.session, id)
+    }
+
+    fn poe2_stored_use_names(&mut self) -> Option<Vec<String>> {
+        self.poe2.stored_use_names(self.process, self.session)
+    }
+
+    fn poe2_ammo_remaining(&mut self, id: &str) -> Option<u32> {
+        self.poe2.ammo_remaining(self.process, self.session, id)
+    }
+
+    fn poe2_ammo_names(&mut self) -> Option<Vec<String>> {
+        self.poe2.ammo_names(self.process, self.session)
+    }
+
+    fn poe2_glory_counter(&mut self, id: &str) -> Option<poe2::glory::Counter> {
+        self.poe2.glory_counter(self.process, self.session, id)
+    }
+
+    fn poe2_glory_names(&mut self) -> Option<Vec<String>> {
+        self.poe2.glory_names(self.process, self.session)
+    }
+
+    fn poe2_power_counter(
+        &mut self,
+        id: &str,
+    ) -> Option<&Result<poe2::monster_power::Counter, String>> {
+        self.poe2.power_counter(self.process, self.session, id)
+    }
+
+    fn poe2_power_names(&mut self) -> Option<Vec<String>> {
+        self.poe2.power_names(self.process, self.session)
+    }
+
+    fn poe2_combo_names(&mut self) -> Option<Vec<String>> {
+        self.poe2.combo_names(self.process, self.session)
+    }
+
+    fn poe2_hotbar(&mut self) -> Option<&poe2::hotbar::Hotbar> {
+        self.poe2.hotbar(self.process, self.session)
+    }
+
+    fn poe2_requirements(
+        &mut self,
+        id: &str,
+    ) -> Option<&Result<poe2::requirements::SkillRequirements, String>> {
+        self.poe2.requirements(self.process, self.session, id)
+    }
+
+    fn poe2_combo(&mut self, id: &str) -> Option<&poe2::combo::Combo> {
+        self.poe2.combo(self.process, self.session, id)
+    }
+
+    fn poe2_ward(&mut self) -> Option<VitalPool> {
+        self.poe2.ward(self.process, self.session)
+    }
+
+    fn poe2_ward_cost(&mut self, id: &str) -> Option<u32> {
+        self.poe2.ward_cost(self.process, self.session, id)
+    }
+
+    fn poe2_resource(&mut self, name: &str) -> Option<u16> {
+        self.poe2.resource(self.process, self.session, name)
+    }
+
+    fn poe2_stacks(&mut self, buff: &str, source: &str) -> Option<u16> {
+        self.poe2.stacks(self.process, self.session, buff, source)
+    }
+
+    fn read_owned(&mut self, read: OwnedBuffRead) -> Option<OwnedReading> {
+        match self.game {
+            Game::Poe1 => self
                 .session
-                .poe1_owned_entities(self.process, self.entity_buff_read, None)
-                .ok();
+                .poe1_owned_entities(self.process, read, None)
+                .ok()
+                .map(Into::into),
+            Game::Poe2 => poe2::entities::owned(
+                self.process,
+                self.session.poe2_probe().ok()?,
+                !matches!(read, OwnedBuffRead::Skip),
+            )
+            .ok()
+            .map(Into::into),
+        }
+    }
+
+    fn owned_buffs(&mut self) -> Option<&OwnedReading> {
+        if self.owned_buffs.is_none() {
+            let sample = self.read_owned(self.entity_buff_read);
             if let Some(sample) = &sample {
                 self.owned_count = Some(Some(sample.count));
             }
@@ -424,6 +724,9 @@ impl<'a> Observation<'a> {
     }
 
     fn deployment_skills(&mut self) -> Option<&[DeploymentSkill]> {
+        if self.game != Game::Poe1 {
+            return None;
+        }
         self.deployment_skills
             .get_or_insert_with(|| {
                 self.session
@@ -434,14 +737,25 @@ impl<'a> Observation<'a> {
     }
 
     fn deployments(&mut self) -> Option<&BTreeMap<Deployment, usize>> {
+        if self.game != Game::Poe1 {
+            return None;
+        }
         self.deployments
             .get_or_insert_with(|| self.session.poe1_deployment_counts(self.process).ok())
             .as_ref()
     }
 
-    fn entity_buffs(&mut self, skill: &str) -> Option<&OwnedEntities> {
+    fn poe2_owned_skill(&mut self, skill: &str, read_buffs: bool) -> Option<&OwnedReading> {
+        self.poe2
+            .owned_skill(self.process, self.session, skill, read_buffs)
+    }
+
+    fn entity_buffs(&mut self, skill: &str) -> Option<&OwnedReading> {
         if skill.is_empty() {
             return self.owned_buffs();
+        }
+        if self.game == Game::Poe2 {
+            return self.poe2_owned_skill(skill, true);
         }
         let sources = deployment_sources(self.deployment_skills()?, skill)?;
         self.deployment_buffs
@@ -450,6 +764,7 @@ impl<'a> Observation<'a> {
                 self.session
                     .poe1_owned_entities(self.process, self.entity_buff_read, Some(sources))
                     .ok()
+                    .map(Into::into)
             })
             .as_ref()
     }
@@ -463,7 +778,8 @@ impl<'a> Observation<'a> {
                 .map(|effect| effect.name.clone())
                 .collect(),
             Game::Poe2 => self
-                .poe2_effects()?
+                .poe2_effect_sample()?
+                .effects
                 .iter()
                 .filter_map(|effect| effect.definition_name.clone())
                 .collect(),
@@ -474,10 +790,20 @@ impl<'a> Observation<'a> {
     }
 
     pub(crate) fn readiness(&mut self, id: &str) -> Option<SkillReadiness> {
-        if self.game != Game::Poe1 {
-            return None;
+        match self.game {
+            Game::Poe1 => Some(match self.skills()?.readiness(id) {
+                Poe1Readiness::NotFound => SkillReadiness::NotFound,
+                Poe1Readiness::NotUsable => SkillReadiness::NotUsable,
+                Poe1Readiness::Ambiguous => SkillReadiness::Ambiguous,
+                Poe1Readiness::Usable => SkillReadiness::Usable,
+            }),
+            Game::Poe2 => self.poe2_skill_readiness(id, None),
         }
-        self.skills().map(|skills| skills.readiness(id))
+    }
+
+    fn poe2_skill_readiness(&mut self, id: &str, binding: Option<usize>) -> Option<SkillReadiness> {
+        self.poe2
+            .skill_readiness(self.process, self.session, id, binding)
     }
 
     fn skills(&mut self) -> Option<&NamedSkills> {
@@ -546,12 +872,15 @@ impl<'a> Observation<'a> {
             Field::Life
             | Field::Mana
             | Field::Shield
+            | Field::Ward
             | Field::LifePercent
             | Field::ManaPercent
-            | Field::ShieldPercent => {
+            | Field::ShieldPercent
+            | Field::WardPercent => {
                 let pool = match field {
                     Field::Life | Field::LifePercent => Some(self.vitals.health),
                     Field::Mana | Field::ManaPercent => self.vitals.mana,
+                    Field::Ward | Field::WardPercent => self.poe2_ward(),
                     _ => self.vitals.energy_shield,
                 };
                 if matches!(field, Field::Mana | Field::Shield)
@@ -562,7 +891,10 @@ impl<'a> Observation<'a> {
                 }
                 let pool = pool?;
                 match field {
-                    Field::LifePercent | Field::ManaPercent | Field::ShieldPercent => {
+                    Field::LifePercent
+                    | Field::ManaPercent
+                    | Field::ShieldPercent
+                    | Field::WardPercent => {
                         let maximum = pool.usable_max();
                         (maximum > 0).then(|| 100.0 * f64::from(pool.current) / f64::from(maximum))
                     }
@@ -577,38 +909,86 @@ impl<'a> Observation<'a> {
                         .iter()
                         .map(|effect| (effect.name.as_str(), Some(effect.time_left))),
                 ),
-                Game::Poe2 => buff_value(
-                    condition,
-                    self.poe2_effects()?.iter().filter_map(|effect| {
-                        Some((effect.definition_name.as_deref()?, effect.time_left))
-                    }),
-                ),
+                Game::Poe2 => {
+                    let sample = self.poe2_effect_sample()?;
+                    let reading = buff_value(
+                        condition,
+                        sample.effects.iter().filter_map(|effect| {
+                            Some((effect.definition_name.as_deref()?, effect.time_left))
+                        }),
+                    )?;
+                    if sample.effects.len() == sample.status_effect_count
+                        || (field == Field::PlayerBuff && reading == 1.0)
+                    {
+                        Some(reading)
+                    } else {
+                        None
+                    }
+                }
             },
-            Field::BuffStacks => self
-                .buff_stacks(&condition.id, &condition.source_skill)
-                .map(f64::from),
+            Field::Rage => self.poe2_resource("rage").map(f64::from),
+            Field::BuffStacks => match self.game {
+                Game::Poe1 => self.buff_stacks(&condition.id, &condition.source_skill),
+                Game::Poe2 => self.poe2_stacks(&condition.id, &condition.source_skill),
+            }
+            .map(f64::from),
             Field::ExertedAttacks => self
                 .buff_stacks(EXERTED_ATTACKS_BUFF, &condition.id)
                 .map(f64::from),
-            Field::SkillUsesRemaining => {
-                self.skills()?.uses_remaining(&condition.id).map(f64::from)
+            Field::SkillCombo => self.poe2_combo(&condition.id)?.current.map(f64::from),
+            Field::SkillAmmo => self.poe2_ammo_remaining(&condition.id).map(f64::from),
+            Field::SkillGlory => self
+                .poe2_glory_counter(&condition.id)
+                .map(|counter| f64::from(counter.current)),
+            Field::SkillMonsterPower => self
+                .poe2_power_counter(&condition.id)?
+                .as_ref()
+                .ok()
+                .map(|counter| counter.current),
+            Field::SkillUsesRemaining => match self.game {
+                Game::Poe1 => self.skills()?.uses_remaining(&condition.id),
+                Game::Poe2 => self.poe2_uses_remaining(&condition.id),
             }
+            .map(f64::from),
             Field::NearbyEnemies | Field::NearbyCorpses => {
-                let snapshot = self
-                    .nearby
-                    .get_or_insert_with(|| self.session.poe1_nearby(self.process).ok())
-                    .as_ref()?;
+                if self.nearby.is_none() {
+                    let reading = match self.game {
+                        Game::Poe1 => self
+                            .session
+                            .poe1_nearby(self.process)
+                            .map(NearbyReading::Poe1),
+                        Game::Poe2 => self
+                            .session
+                            .poe2_probe()
+                            .and_then(|probe| poe2::entities::nearby(self.process, probe))
+                            .map(NearbyReading::Poe2),
+                    };
+                    self.nearby = Some(match reading {
+                        Ok(snapshot) => Some(snapshot),
+                        Err(error) => {
+                            self.nearby_error = Some(error.to_string());
+                            None
+                        }
+                    });
+                }
+                let snapshot = self.nearby.as_ref()?.as_ref()?;
                 let radius = f32::from(condition.radius);
-                let count = if field == Field::NearbyEnemies {
-                    snapshot
+                let count = match (snapshot, field) {
+                    (NearbyReading::Poe1(snapshot), Field::NearbyEnemies) => snapshot
                         .counts_at(radius)
                         .get(usize::from(condition.rarity)..)?
                         .iter()
-                        .sum::<usize>()
-                } else {
-                    snapshot.corpses_at(radius)
+                        .sum::<usize>(),
+                    (NearbyReading::Poe2(snapshot), Field::NearbyEnemies) => {
+                        snapshot.enemies_at(radius, condition.rarity)
+                    }
+                    (NearbyReading::Poe1(snapshot), _) => snapshot.corpses_at(radius),
+                    (NearbyReading::Poe2(snapshot), _) => snapshot.corpses_at(radius),
                 };
                 Some(count as f64)
+            }
+            Field::SkillPresent if self.game == Game::Poe2 => {
+                boolean(self.poe2_skills()?.present(&condition.id))
             }
             Field::SkillPresent | Field::SkillReady => {
                 let state = self.readiness(&condition.id)?;
@@ -623,21 +1003,26 @@ impl<'a> Observation<'a> {
                     || self.area.id.eq_ignore_ascii_case(&condition.id),
             ),
             Field::AreaType => boolean(self.area.kind() == condition.id),
+            Field::OwnedEntityCount
+                if self.game == Game::Poe2 && !condition.entity_skill.is_empty() =>
+            {
+                Some(self.poe2_owned_skill(&condition.entity_skill, false)?.count as f64)
+            }
             Field::OwnedEntityCount if !condition.entity_skill.is_empty() => {
                 let sources =
                     deployment_sources(self.deployment_skills()?, &condition.entity_skill)?;
                 let count = count_deployments(self.deployments()?, &sources);
                 Some(count as f64)
             }
-            Field::OwnedEntityCount => self
-                .owned_count
-                .get_or_insert_with(|| {
-                    self.session
-                        .poe1_owned_entities(self.process, OwnedBuffRead::Skip, None)
-                        .ok()
-                        .map(|state| state.count)
-                })
-                .map(|count| count as f64),
+            Field::OwnedEntityCount => {
+                if self.owned_count.is_none() {
+                    self.owned_count = Some(
+                        self.read_owned(OwnedBuffRead::Skip)
+                            .map(|state| state.count),
+                    );
+                }
+                self.owned_count.flatten().map(|count| count as f64)
+            }
             Field::OwnedBoneOffering | Field::OwnedEntityBuff => boolean(
                 self.entity_buffs(&condition.entity_skill)?
                     .buffs
@@ -805,6 +1190,7 @@ pub fn check_flask_keys(game: Game, settings: &RuleSettings) -> io::Result<()> {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum InspectionRequest {
     DryRun,
+    SkillBinding,
     Flasks,
     Buffs,
     StackableBuffs,
@@ -813,6 +1199,10 @@ pub enum InspectionRequest {
     BuffSkills,
     Skills,
     StoredUseSkills,
+    ComboSkills,
+    AmmoSkills,
+    GlorySkills,
+    MonsterPowerSkills,
     Warcries,
 }
 
@@ -828,6 +1218,14 @@ pub const KNOWN_WARCRIES: &[&str] = &[
     "VengefulCry",
 ];
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SkillReadiness {
+    NotFound,
+    NotUsable,
+    Ambiguous,
+    Usable,
+}
+
 #[derive(Debug)]
 pub enum RuleInspection {
     DryRun {
@@ -838,17 +1236,30 @@ pub enum RuleInspection {
         flask: Option<FlaskInspection>,
         deployments: Option<String>,
         counters: Option<String>,
+        skill_bar: Option<String>,
+        skill_key: Option<SkillKeyInspection>,
+        nearby: Option<String>,
         entity_buffs: Vec<OwnedBuffInspection>,
     },
     Buffs(Option<Vec<String>>),
-    Skills(Option<Vec<String>>),
+    Skills {
+        observed: Option<Vec<String>>,
+        hotbar: Vec<String>,
+    },
     Flasks(Option<Vec<String>>),
+    SkillBinding(Option<KeyBinding>),
 }
 
 #[derive(Debug)]
 pub struct MovementInspection {
-    pub running: Option<bool>,
+    pub state: Option<MovementState>,
     pub outcome: Match,
+}
+
+#[derive(Debug)]
+pub struct SkillKeyInspection {
+    pub matches: bool,
+    pub suggested: Option<KeyBinding>,
 }
 
 #[derive(Debug)]
@@ -881,6 +1292,20 @@ fn flask_label(flasks: &FlaskSnapshot, slot: usize) -> String {
     )
 }
 
+fn poe2_flask_labels(charges: &poe2::flasks::FlaskChargeSnapshot) -> Vec<String> {
+    poe2::flasks::FLASK_SLOT_NAMES
+        .iter()
+        .enumerate()
+        .map(|(slot, name)| {
+            if charges.slots[slot].is_some() {
+                format!("Flask {} · {name}", slot + 1)
+            } else {
+                format!("Flask {} · {name} (Empty)", slot + 1)
+            }
+        })
+        .collect()
+}
+
 fn inspect_flask(
     game: Game,
     process: &Process,
@@ -895,8 +1320,48 @@ fn inspect_flask(
         charges: None,
         cost: None,
     };
-    if game != Game::Poe1 {
-        result.status = "Flask actions are currently available in PoE1";
+    if game == Game::Poe2 {
+        let Some(slot) = number
+            .checked_sub(1)
+            .map(usize::from)
+            .filter(|&slot| slot < poe2::flasks::FLASK_SLOT_NAMES.len())
+        else {
+            result.status = "Choose PoE2 flask slot 1 or 2";
+            return result;
+        };
+        let name = poe2::flasks::FLASK_SLOT_NAMES[slot];
+        result.label = format!("Flask {number} · {name}");
+        result.binding = poe2::bindings::BindingManager::load()
+            .ok()
+            .and_then(|manager| match manager.current() {
+                poe2::bindings::GameBindings::Keyboard { life, mana, .. } => {
+                    Some([*life, *mana][slot])
+                }
+                _ => None,
+            });
+        let reading = (|| {
+            let probe = sample.session.poe2_probe()?;
+            let inventory = poe2::flasks::resolve_flask_inventory_probe(process, probe)?;
+            let charges = poe2::flasks::sample_flask_charges(process, &inventory)?;
+            let mut probe = poe2::buffs::resolve_flask_lock_probe(process, probe)?;
+            let locks = poe2::buffs::sample_flask_locks(process, &mut probe)?;
+            Ok::<_, io::Error>((locks, charges))
+        })();
+        if let Ok((locks, charges)) = reading {
+            if let Some(flask) = charges.slots[slot] {
+                result.charges = Some(flask.current);
+                result.cost = Some(flask.per_use);
+            }
+            let blocker = poe2::automation::rule_flask_blocker(slot, sample.vitals, locks, charges)
+                .or_else(|| {
+                    result
+                        .binding
+                        .is_none()
+                        .then_some("Game binding unavailable")
+                });
+            result.status = blocker.unwrap_or("Flask ready");
+            result.ready = blocker.is_none();
+        }
         return result;
     }
     let Some(slot) = number
@@ -950,21 +1415,53 @@ pub(crate) fn inspect(
     };
     let mut sample = Observation::new(game, process, session, vitals, &area);
     match request {
+        InspectionRequest::SkillBinding => {
+            let binding = (|| {
+                if game != Game::Poe2 || branch.action.flask_slot.is_some() {
+                    return None;
+                }
+                let manager = poe2::bindings::BindingManager::load().ok()?;
+                let keys = manager.current().skill_keys()?;
+                let bar =
+                    poe2::hotbar::Hotbar::read(process, sample.session.poe2_probe().ok()?).ok()?;
+                bar.suggested_key(sample.poe2_skills()?, &branch.action.skill, keys)
+            })();
+            return Ok(RuleInspection::SkillBinding(binding));
+        }
         InspectionRequest::Flasks => {
-            let labels = sample.session.poe1_flasks(process).ok().map(|flasks| {
-                (0..FLASK_SLOT_COUNT)
-                    .map(|slot| flask_label(flasks, slot))
-                    .collect()
-            });
+            let labels = match game {
+                Game::Poe1 => sample.session.poe1_flasks(process).ok().map(|flasks| {
+                    (0..FLASK_SLOT_COUNT)
+                        .map(|slot| flask_label(flasks, slot))
+                        .collect()
+                }),
+                Game::Poe2 => (|| {
+                    let probe = sample.session.poe2_probe().ok()?;
+                    let inventory =
+                        poe2::flasks::resolve_flask_inventory_probe(process, probe).ok()?;
+                    let charges = poe2::flasks::sample_flask_charges(process, &inventory).ok()?;
+                    Some(poe2_flask_labels(&charges))
+                })(),
+            };
             return Ok(RuleInspection::Flasks(labels));
         }
         InspectionRequest::Buffs => return Ok(RuleInspection::Buffs(sample.buff_names())),
         InspectionRequest::StackableBuffs => {
-            return Ok(RuleInspection::Buffs(
-                sample
+            return Ok(RuleInspection::Buffs(match game {
+                Game::Poe1 => sample
                     .effects()
                     .map(|effects| stackable_buff_names(&effects.effects)),
-            ));
+                Game::Poe2 => sample.poe2_effect_sample().map(|effects| {
+                    effects
+                        .effects
+                        .iter()
+                        .filter(|effect| effect.charges.is_some_and(|charges| charges > 0))
+                        .filter_map(|effect| effect.definition_name.clone())
+                        .collect::<BTreeSet<_>>()
+                        .into_iter()
+                        .collect()
+                }),
+            }));
         }
         InspectionRequest::EntityBuffs => {
             return Ok(RuleInspection::Buffs(
@@ -973,21 +1470,52 @@ pub(crate) fn inspect(
                     .map(|entries| entries.buffs.iter().cloned().collect()),
             ));
         }
-        InspectionRequest::Skills | InspectionRequest::BuffSkills => {
-            return Ok(RuleInspection::Skills(
-                sample.session.poe1_skill_ids(process).ok(),
-            ))
-        }
-        InspectionRequest::EntitySkills => {
-            return Ok(RuleInspection::Skills(deployment_catalog(&mut sample)));
-        }
-        InspectionRequest::StoredUseSkills => {
-            return Ok(RuleInspection::Skills(
-                sample.skills().map(NamedSkills::skills_with_stored_uses),
-            ));
-        }
-        InspectionRequest::Warcries => {
-            return Ok(RuleInspection::Skills(warcry_catalog(&mut sample)))
+        InspectionRequest::Skills
+        | InspectionRequest::BuffSkills
+        | InspectionRequest::EntitySkills
+        | InspectionRequest::StoredUseSkills
+        | InspectionRequest::ComboSkills
+        | InspectionRequest::AmmoSkills
+        | InspectionRequest::GlorySkills
+        | InspectionRequest::MonsterPowerSkills
+        | InspectionRequest::Warcries => {
+            let observed = match (game, request) {
+                (Game::Poe1, InspectionRequest::Skills | InspectionRequest::BuffSkills) => {
+                    sample.session.poe1_skill_ids(process).ok()
+                }
+                (Game::Poe2, InspectionRequest::Skills | InspectionRequest::BuffSkills) => {
+                    sample.poe2_skills().map(poe2::skills::Skills::names)
+                }
+                (_, InspectionRequest::EntitySkills) => deployment_catalog(&mut sample),
+                (Game::Poe1, InspectionRequest::StoredUseSkills) => {
+                    sample.skills().map(NamedSkills::skills_with_stored_uses)
+                }
+                (Game::Poe2, InspectionRequest::StoredUseSkills) => sample.poe2_stored_use_names(),
+                (Game::Poe2, InspectionRequest::ComboSkills) => sample.poe2_combo_names(),
+                (Game::Poe2, InspectionRequest::AmmoSkills) => sample.poe2_ammo_names(),
+                (Game::Poe2, InspectionRequest::GlorySkills) => sample.poe2_glory_names(),
+                (Game::Poe2, InspectionRequest::MonsterPowerSkills) => sample.poe2_power_names(),
+                (
+                    Game::Poe1,
+                    InspectionRequest::ComboSkills
+                    | InspectionRequest::AmmoSkills
+                    | InspectionRequest::GlorySkills
+                    | InspectionRequest::MonsterPowerSkills,
+                ) => None,
+                (_, InspectionRequest::Warcries) => warcry_catalog(&mut sample),
+                _ => unreachable!("skill catalog request"),
+            };
+            let hotbar = (|| {
+                if game != Game::Poe2 || observed.as_ref().is_none_or(Vec::is_empty) {
+                    return None;
+                }
+                sample.poe2_hotbar()?;
+                let bar = sample.poe2.hotbar.as_ref()?.as_ref()?;
+                let skills = sample.poe2.skills.as_ref()?.as_ref()?;
+                Some(bar.assigned_names(skills))
+            })()
+            .unwrap_or_default();
+            return Ok(RuleInspection::Skills { observed, hotbar });
         }
         InspectionRequest::DryRun => {}
     }
@@ -1006,16 +1534,24 @@ pub(crate) fn inspect(
     let outcome = branch.evaluate(|condition| sample.read(condition));
     let gate = branch.action.movement;
     let movement = gate.enabled.then(|| {
-        let observation = sample
-            .session
-            .poe1_animation(process)
-            .ok()
-            .map(|id| MovementSample {
-                running: id == RUN_ANIMATION_ID,
-                running_for: None,
-            });
+        let state = match game {
+            Game::Poe1 => sample
+                .session
+                .poe1_animation(process)
+                .ok()
+                .map(poe1_movement),
+            Game::Poe2 => sample
+                .session
+                .poe2_probe()
+                .ok()
+                .and_then(|probe| poe2::movement::read(process, probe).ok()),
+        };
+        let observation = state.map(|state| MovementSample {
+            state,
+            running_for: None,
+        });
         MovementInspection {
-            running: observation.map(|sample| sample.running),
+            state,
             outcome: movement_matches(gate, observation),
         }
     });
@@ -1036,6 +1572,18 @@ pub(crate) fn inspect(
         .filter(|skill| !skill.is_empty())
         .collect();
     let deployments = (!selected_skills.is_empty()).then(|| {
+        if game == Game::Poe2 {
+            return selected_skills
+                .iter()
+                .map(|skill| {
+                    sample.poe2_owned_skill(skill, false).map_or_else(
+                        || format!("{skill} · Source or entity count unavailable"),
+                        |owned| format!("{skill} · {} living owned entities", owned.count),
+                    )
+                })
+                .collect::<Vec<_>>()
+                .join("\n");
+        }
         let sources: Vec<_> = selected_skills
             .iter()
             .map(|skill| {
@@ -1081,6 +1629,49 @@ pub(crate) fn inspect(
         );
         format!("{}\nDeployments · {counts}", sources.join(" · "))
     });
+    let mut skill_key = None;
+    let skill_bar = (game == Game::Poe2 && branch.action.flask_slot.is_none()).then(|| {
+        let _ = sample.poe2_skills();
+        let read = sample.session.poe2_probe().and_then(|probe| {
+            let skills = sample
+                .poe2
+                .skills
+                .as_ref()
+                .and_then(Option::as_ref)
+                .ok_or_else(|| io::Error::other("PoE2 Actor skill list unavailable"))?;
+            let hotbar = poe2::hotbar::Hotbar::read(process, probe)?;
+            let manager = poe2::bindings::BindingManager::load().ok();
+            let keys = manager
+                .as_ref()
+                .and_then(|bindings| bindings.current().skill_keys());
+            skill_key =
+                keys.map(|keys| SkillKeyInspection {
+                    matches: branch.action.binding().ok().flatten().is_some_and(|key| {
+                        hotbar.matches_key(skills, &branch.action.skill, keys, key)
+                    }),
+                    suggested: hotbar.suggested_key(skills, &branch.action.skill, keys),
+                });
+            Ok(hotbar.report(skills, keys))
+        });
+        read.unwrap_or_else(|error| format!("Skill Bar · {error}"))
+    });
+    let nearby = if game == Game::Poe2 {
+        sample.nearby.as_ref().map(|reading| {
+            if let Some(NearbyReading::Poe2(reading)) = reading {
+                reading.report()
+            } else {
+                format!(
+                    "Nearby · {}",
+                    sample
+                        .nearby_error
+                        .as_deref()
+                        .unwrap_or("Reader unavailable")
+                )
+            }
+        })
+    } else {
+        None
+    };
     Ok(RuleInspection::DryRun {
         conditions,
         outcome,
@@ -1089,6 +1680,9 @@ pub(crate) fn inspect(
         flask,
         deployments,
         counters: counter_details(branch, &mut sample),
+        skill_bar,
+        skill_key,
+        nearby,
         entity_buffs: entity_buff_details(branch, &mut sample),
     })
 }
@@ -1102,9 +1696,6 @@ fn owned_entity_buff_id(condition: &Condition) -> Option<&str> {
 }
 
 fn entity_buff_details(branch: &Branch, sample: &mut Observation<'_>) -> Vec<OwnedBuffInspection> {
-    if sample.game != Game::Poe1 {
-        return Vec::new();
-    }
     let targets: BTreeSet<_> = branch
         .groups
         .iter()
@@ -1135,8 +1726,138 @@ fn entity_buff_details(branch: &Branch, sample: &mut Observation<'_>) -> Vec<Own
 }
 
 fn counter_details(branch: &Branch, sample: &mut Observation<'_>) -> Option<String> {
-    if sample.game != Game::Poe1 {
-        return None;
+    if sample.game == Game::Poe2 {
+        let mut observed = BTreeSet::new();
+        let mut requested_buffs = false;
+        let mut diagnostic_skills = BTreeSet::new();
+        let mut diagnostic_combos = BTreeSet::new();
+        if branch.action.flask_slot.is_none() && !branch.action.skill.is_empty() {
+            diagnostic_skills.insert(branch.action.skill.as_str());
+        }
+        for condition in branch.groups.iter().flat_map(|group| &group.conditions) {
+            requested_buffs |= condition.field.is_buff();
+            if matches!(condition.field, Field::SkillCombo | Field::SkillReady) {
+                diagnostic_skills.insert(condition.id.as_str());
+            }
+            if condition.field == Field::SkillCombo {
+                diagnostic_combos.insert(condition.id.as_str());
+            }
+            if condition.field == Field::SkillAmmo {
+                let reading = sample
+                    .poe2_ammo_remaining(&condition.id)
+                    .map_or_else(|| "unavailable".into(), |count| count.to_string());
+                observed.insert(format!("{} · Ammo {reading}", condition.id));
+            }
+            if condition.field == Field::SkillGlory {
+                let reading = sample.poe2_glory_counter(&condition.id).map_or_else(
+                    || "unavailable".into(),
+                    |counter| format!("{} · {} required", counter.current, counter.required),
+                );
+                observed.insert(format!("{} · Glory {reading}", condition.id));
+            }
+            if condition.field == Field::SkillMonsterPower {
+                let reading = match sample.poe2_power_counter(&condition.id) {
+                    Some(Ok(counter)) => format!(
+                        "{:.2} · Radius {:.1}m · {} contributing enemies",
+                        counter.current,
+                        f64::from(counter.radius) / 10.0,
+                        counter.enemies
+                    ),
+                    Some(Err(error)) => format!("unavailable · {error}"),
+                    None => "unavailable · Skill is missing or ambiguous".into(),
+                };
+                observed.insert(format!("{} · Monster Power {reading}", condition.id));
+            }
+            if condition.field == Field::Rage || condition.field == Field::BuffStacks {
+                let id = if condition.field == Field::Rage {
+                    "rage"
+                } else {
+                    &condition.id
+                };
+                if let Some(value) = sample.read(condition) {
+                    observed.insert(format!("{id} × {value}"));
+                } else {
+                    observed.insert(format!("{id} · unavailable"));
+                }
+            }
+        }
+        if !diagnostic_skills.is_empty() {
+            for id in diagnostic_skills {
+                if sample
+                    .poe2_combo(id)
+                    .is_some_and(|combo| combo.current.is_some())
+                {
+                    diagnostic_combos.insert(id);
+                }
+                match sample.poe2_command_cooldown(id) {
+                    Some(Ok(Some(cooldown))) => {
+                        let state = if cooldown.ready {
+                            "Ready"
+                        } else if cooldown.missing_targets > 0 {
+                            "No eligible minion target"
+                        } else if cooldown.blocked > 0 {
+                            "Blocked by active minion effect"
+                        } else {
+                            "Recharging"
+                        };
+                        observed.insert(format!(
+                            "{id} · Command readiness {state} · Linked entities {}",
+                            cooldown.entities,
+                        ));
+                    }
+                    Some(Err(error)) => {
+                        observed.insert(format!("{id} · Cooldown unavailable ({error})"));
+                    }
+                    _ => {
+                        if let Some(skills) = sample.poe2_skills() {
+                            observed.insert(skills.reader_details(id));
+                        }
+                    }
+                }
+                if let Some(cost) = sample.poe2_ward_cost(id).filter(|&cost| cost > 0) {
+                    let ward = sample.poe2_ward().map_or_else(
+                        || "unavailable".into(),
+                        |ward| format!("{}/{}", ward.current, ward.usable_max()),
+                    );
+                    observed.insert(format!("{id} · Runic Ward {ward} · {cost} required"));
+                }
+            }
+        }
+        for id in diagnostic_combos {
+            let detail = match sample.poe2_requirements(id) {
+                Some(Ok(requirements)) => match &requirements.combo {
+                    Ok(combo) => {
+                        let current = combo
+                            .current
+                            .map_or_else(|| "unavailable".into(), |n| n.to_string());
+                        let requirement = match &combo.required {
+                            Ok(Some(points)) => format!(" · {points} required"),
+                            Err(error) => format!(" · requirement unavailable ({error})"),
+                            Ok(None) => " · requirement unavailable".into(),
+                        };
+                        format!("{current}{requirement}")
+                    }
+                    Err(error) => error.clone(),
+                },
+                Some(Err(error)) => error.clone(),
+                None => "unavailable".into(),
+            };
+            observed.insert(format!("{id} Combo · {detail}"));
+        }
+        if requested_buffs {
+            let detail = sample.poe2_effect_sample().map_or_else(
+                || "Player Buffs · Reader unavailable".into(),
+                |effects| {
+                    format!(
+                        "Player Buffs · {} of {} entries identified",
+                        effects.effects.len(),
+                        effects.status_effect_count
+                    )
+                },
+            );
+            observed.insert(detail);
+        }
+        return (!observed.is_empty()).then(|| observed.into_iter().collect::<Vec<_>>().join("\n"));
     }
     let targets: BTreeSet<_> = branch
         .groups
@@ -1241,6 +1962,15 @@ fn warcry_catalog(sample: &mut Observation<'_>) -> Option<Vec<String>> {
 }
 
 fn deployment_catalog(sample: &mut Observation<'_>) -> Option<Vec<String>> {
+    if sample.game == Game::Poe2 {
+        sample.poe2_skills()?;
+        return poe2::skills::deployment_catalog(
+            sample.process,
+            sample.session.poe2_probe().ok()?,
+            sample.poe2.skills.as_ref()?.as_ref()?,
+        )
+        .ok();
+    }
     let skills = sample
         .session
         .poe1_deployment_skills(sample.process, true)
@@ -1265,212 +1995,4 @@ fn deployment_catalog(sample: &mut Observation<'_>) -> Option<Vec<String>> {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::poe1::buffs::EffectCounter;
-    use crate::poe1::flasks::FlaskSlot;
-    use crate::poe1::recovery::RecoveryKind;
-
-    #[test]
-    fn movement_gate_requires_continuous_running_or_a_confirmed_non_run_animation() {
-        let now = Instant::now();
-        let mut runtime = RuleRuntime::default();
-        let gate = MovementGate {
-            enabled: true,
-            min_run_ms: 200,
-            ..MovementGate::default()
-        };
-        let stationary = MovementGate {
-            mode: MovementMode::NotMoving,
-            ..gate
-        };
-        assert_eq!(movement_matches(MovementGate::default(), None), Match::Yes);
-        assert_eq!(movement_matches(stationary, None), Match::Unavailable);
-        runtime.sample_movement(Some(RUN_ANIMATION_ID), now);
-        assert_eq!(movement_matches(gate, runtime.movement), Match::No);
-        assert_eq!(movement_matches(stationary, runtime.movement), Match::No);
-        runtime.sample_movement(Some(RUN_ANIMATION_ID), now + Duration::from_millis(200));
-        assert_eq!(movement_matches(gate, runtime.movement), Match::Yes);
-        runtime.sample_movement(Some(0), now + Duration::from_millis(300));
-        assert_eq!(movement_matches(stationary, runtime.movement), Match::Yes);
-        runtime.sample_movement(Some(RUN_ANIMATION_ID), now + Duration::from_millis(400));
-        assert_eq!(movement_matches(gate, runtime.movement), Match::No);
-        runtime.reset_movement();
-        assert_eq!(movement_matches(gate, runtime.movement), Match::Unavailable);
-    }
-
-    #[test]
-    fn flask_actions_require_a_usable_slot_with_confirmed_charges() {
-        let mut flasks = FlaskSnapshot {
-            slots: Default::default(),
-        };
-        assert_eq!(
-            flask_blocker(&flasks, 0, false),
-            Some("No usable flask in this slot")
-        );
-        flasks.slots[0] = Some(FlaskSlot {
-            item_path: "FlaskLife11".into(),
-            flask_type: FlaskType::Life,
-            unique: None,
-            current_charges: 14,
-            raw_per_use: 15,
-            effective_per_use: None,
-            recovery: RecoveryKind::Gradual,
-        });
-        assert_eq!(
-            flask_blocker(&flasks, 0, false),
-            Some("Charge cost unavailable")
-        );
-        flasks.slots[0].as_mut().unwrap().effective_per_use = Some(15);
-        assert_eq!(flask_blocker(&flasks, 0, false), Some("Not enough charges"));
-        flasks.slots[0].as_mut().unwrap().current_charges = 15;
-        assert_eq!(
-            flask_blocker(&flasks, 0, true),
-            Some("Flask effect already active")
-        );
-        assert_eq!(flask_blocker(&flasks, 0, false), None);
-    }
-
-    #[test]
-    fn stat_backed_buff_alias_and_missing_source_counts() {
-        assert_eq!(stack_buff_id("fortify"), FORTIFICATION_BUFF);
-        assert!(stack_stat_id("endurance_charge").is_some());
-        assert_eq!(stack_stat_id("herald_of_agony_stack"), None);
-        assert_eq!(stack_stat_fallback(None, false, 0), Some(0));
-        assert_eq!(stack_stat_fallback(None, true, 0), None);
-        assert_eq!(stack_stat_fallback(Some(20), false, 0), None);
-        assert_eq!(stack_stat_fallback(Some(20), true, 19), Some(19));
-    }
-
-    #[test]
-    fn buff_counters_use_recorded_stacks_and_resolve_each_warcry_independently() {
-        let skill = |name: &str, packed_id: u32| DeploymentSkill {
-            name: name.into(),
-            packed_id,
-            source: packed_id as u16,
-            tags: None,
-        };
-        let effect = |name: &str, stacks, source_skill| Effect {
-            name: name.into(),
-            flask_slot: None,
-            buff_type: 0,
-            time_left: f32::INFINITY,
-            counter: EffectCounter {
-                stacks,
-                source_skill,
-                from_other_entity: false,
-                shows_count: false,
-            },
-        };
-        let skills = [
-            skill("RallyingCry", 0x97c9_8009),
-            skill("IntimidatingCry", 0x3e4b_8402),
-        ];
-        let virulence = "herald_of_agony_stack";
-        let mut effects = vec![
-            effect(virulence, Some(26), 0),
-            effect(virulence, Some(26), 0),
-            effect(EXERTED_ATTACKS_BUFF, Some(5), 0x97c9_8009),
-            effect(EXERTED_ATTACKS_BUFF, Some(2), 0x3e4b_8402),
-        ];
-        effects.push(effect("onslaught", Some(1), 0));
-        let mut fortify = effect("fortify", Some(1), 0);
-        fortify.counter.shows_count = true;
-        effects.push(fortify);
-        assert_eq!(effect_stacks(&effects, virulence, None), Some(26));
-        assert_eq!(stackable_buff_names(&effects), ["fortify", virulence]);
-        assert_eq!(buff_source_name(&skills, 0x97c9_8009), Some("RallyingCry"));
-        assert_eq!(
-            buff_source_name(&skills, 0x3e4b_8402),
-            Some("IntimidatingCry")
-        );
-        let rallying = Some((skills.as_slice(), "RallyingCry"));
-        let intimidating = Some((skills.as_slice(), "IntimidatingCry"));
-        assert_eq!(
-            effect_stacks(&effects, EXERTED_ATTACKS_BUFF, rallying),
-            Some(5)
-        );
-        assert_eq!(
-            effect_stacks(&effects, EXERTED_ATTACKS_BUFF, intimidating),
-            Some(2)
-        );
-        effects.remove(3);
-        assert_eq!(
-            effect_stacks(&effects, EXERTED_ATTACKS_BUFF, intimidating),
-            Some(0)
-        );
-        effects.push(effect(EXERTED_ATTACKS_BUFF, Some(1), 0));
-        assert_eq!(
-            effect_stacks(&effects, EXERTED_ATTACKS_BUFF, intimidating),
-            None
-        );
-        effects.push(effect(virulence, None, 0));
-        assert_eq!(effect_stacks(&effects, virulence, None), None);
-        assert_eq!(
-            effect_stacks(
-                &[effect("corrupted_blood", Some(5), 0)],
-                "corrupted_blood",
-                None
-            ),
-            Some(5)
-        );
-        assert_eq!(
-            effect_stacks(
-                &[effect("corrupted_blood", Some(100), 0)],
-                "corrupted_blood",
-                None
-            ),
-            None
-        );
-    }
-
-    #[test]
-    fn source_filter_counts_only_matching_deployments_in_a_mixed_army() {
-        let skill = |name: &str, source| DeploymentSkill {
-            name: name.into(),
-            packed_id: u32::from(source),
-            source,
-            tags: None,
-        };
-        let mut skills = vec![
-            skill("RaiseSpectre", 0x8004),
-            skill("Sentinel", 0xa302),
-            skill("SummonHarbingerOfBrutalityUber", 0xa397),
-        ];
-        let counts = BTreeMap::from([
-            (
-                Deployment {
-                    source: 0x8004,
-                    kind: 0,
-                },
-                3,
-            ),
-            (
-                Deployment {
-                    source: 0xa302,
-                    kind: 35,
-                },
-                1,
-            ),
-            (
-                Deployment {
-                    source: 0xa397,
-                    kind: 60,
-                },
-                1,
-            ),
-        ]);
-        for (name, expected) in [
-            ("RaiseSpectre", 3),
-            ("Sentinel", 1),
-            ("summonharbingerofbrutalityuber", 1),
-        ] {
-            let sources = deployment_sources(&skills, name).unwrap();
-            assert_eq!(count_deployments(&counts, &sources), expected);
-            assert_eq!(count_deployments(&BTreeMap::new(), &sources), 0);
-        }
-        assert!(deployment_sources(&skills, "AnimateWeapon").is_none());
-        skills.push(skill("AnotherSkill", 0xa397));
-        assert!(deployment_sources(&skills, "SummonHarbingerOfBrutalityUber").is_none());
-    }
-}
+mod tests;

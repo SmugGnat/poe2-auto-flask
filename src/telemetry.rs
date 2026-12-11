@@ -71,13 +71,28 @@ impl Reader {
             // pool as None. Keep unknown PoE2 offsets distinct from that zero.
             shield: display_shield(self.game, vitals.energy_shield),
             area,
-            character_name: self.session.poe1_character_name(&self.process).ok(),
+            character_name: self.session.character_name(&self.process).ok(),
             present_skills: if detect_skills && self.game == Game::Poe1 {
                 self.session.poe1_present_skills(&self.process).ok()
             } else {
                 None
             },
         })
+    }
+
+    pub fn poe2_buff_catalog(&mut self) -> io::Result<crate::runtime::ObservedBuffs> {
+        let sample = crate::poe2::buffs::player_effects(&self.process, self.session.poe2_probe()?)
+            .or_else(|_| {
+                self.session.refresh(&self.process)?;
+                crate::poe2::buffs::player_effects(&self.process, self.session.poe2_probe()?)
+            })?;
+        let mut catalog = crate::runtime::ObservedBuffs::default();
+        for effect in sample.effects {
+            if let Some(name) = effect.definition_name {
+                catalog.include(&name, effect.charges.is_some_and(|count| count > 0));
+            }
+        }
+        Ok(catalog)
     }
 
     pub fn inspect_rule(

@@ -30,6 +30,7 @@ binary. The AppImage bundles that same Windows application.
 | `bindings.rs`, `input.rs` | Shared INI/key parsing, Windows Documents lookup and input primitives |
 | `process.rs`, `entity.rs`, `platform.rs` | Windows process reads, named components and platform checks |
 | `rules.rs`, `rule_runtime.rs` | Profile rule schema, validation, observation and dispatch scheduling |
+| `discovery_cache.rs`, `movement.rs` | Recoverable immutable-discovery caches and continuous-motion timing |
 | `telemetry.rs` | Independent presentation-only read session, outside automation |
 | `diagnostics.rs` | Read-only diagnostics and failure/CPU reporting |
 
@@ -48,12 +49,27 @@ PoE1 additionally owns utility/skill configuration, charge-cost/recovery
 classification, duplicate rotation, chat, movement, nearby counts, optional
 character-name reads and skill readiness. Its `state.rs` caches demand-driven
 tick data and one shared pre-dispatch verification. `skill_rules.rs` holds
-preset rules and attempt guards. Longer pure-policy tests live alongside the
-implementation in `activation_tests.rs` and `decision_tests.rs`.
-`nearby_filters.rs` holds GameHelper encounter exclusions and temporary-state
-eligibility rules used by the shared nearby census.
-`nearby_debug.rs` adds opt-in Unique-boss observations and change reports to
-read-only diagnostics; automation never consumes these observations.
+preset rules and attempt guards. `player_name.rs` owns character names.
+`nearby_filters.rs` holds encounter exclusions and temporary-state eligibility
+rules used by the nearby census. `nearby/diagnostics.rs` adds opt-in boss
+observations and change reports; automation never consumes these observations.
+
+PoE2's additional readers remain separate from PoE1:
+
+| Files in `src/poe2/` | Responsibility |
+| --- | --- |
+| `skills.rs`, `hotbar.rs` | Live skills, weapon sets, cooldowns, bindings, chat and hotbar usability |
+| `requirements.rs`, `combo.rs`, `ammo.rs`, `glory.rs` | Optional skill costs and counters |
+| `commands.rs`, `entities.rs` | Linked command readiness, nearby enemies/corpses and owned deployments |
+| `buffs.rs`, `stats.rs` | Status effects, source matching and game-specific resource/stack values |
+| `movement.rs`, `player_name.rs` | Game-specific movement interpretation and character name |
+| `monster_power.rs`, `monster_power/discovery.rs` | Requested Power predictions and cached client rules |
+| `observations.rs` | Demand-driven rule observations and action-readiness composition |
+| `memory.rs`, `metadata.rs`, `trackers.rs` | Bounded structural reads, cached definitions and per-player tracker selection |
+
+Long unit suites use child paths such as `poe1/decision/tests.rs` and
+`poe2/skills/tests.rs`. Short suites stay at the end of their module.
+See [development conventions](DEVELOPMENT.md) for the repository-wide policy.
 
 ## Runtime boundaries
 
@@ -65,11 +81,16 @@ read-only diagnostics; automation never consumes these observations.
   around each dispatched key. No stale observation authorizes input.
 - PoE1 proximity/corpse scans run only on demand, at most once per 750 ms.
   No enabled consumer means no monster scan.
-- PoE2 retains its existing optimized two-slot charge/effect reader and guard;
-  detailed debug readers are separate read-only workloads.
+- PoE2 retains its two-slot charge/effect reader and guard. Custom rule
+  observations run on demand, with fresh pre-dispatch checks. Optional entity
+  and counter readers do no work without an enabled consumer or inspection.
+- Immutable discoveries belong to the current process/session. Transient
+  discovery errors back off before retrying; unsupported layouts fail closed.
 - Visible UI telemetry uses another read-only session at most twice per second.
   Hidden/minimized UI stops presentation polling. It never holds a lock over
   automation reads or sends input.
+- Rule inspections use one independent reader and one replaceable pending
+  request. The worker waits when idle and rejects stale UI results.
 - Linux process/Steam discovery occurs at launch, outside all automation ticks.
 
 See [PoE1 support](POE1_SUPPORT.md) for game-specific safety and limitations,

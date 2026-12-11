@@ -17,7 +17,7 @@ pub mod nearby;
 mod nearby_filters;
 pub(crate) mod offering;
 mod offsets;
-pub mod player;
+pub mod player_name;
 mod reader;
 pub mod recovery;
 pub mod rotation;

@@ -378,5 +378,4 @@ pub fn blocks_grace_period(effects: &EffectsSnapshot) -> bool {
 }
 
 #[cfg(test)]
-#[path = "decision_tests.rs"]
 mod tests;

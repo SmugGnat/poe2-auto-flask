@@ -1,10 +1,11 @@
 //! PoE1 WorldData → WorldArea.dat lookup. Does not enumerate game entities.
 use std::io;
 
-use super::offsets::*;
-use super::{invalid, read_ptr, Probe};
 use crate::area::AreaInfo;
 use crate::process::Process;
+
+use super::offsets::*;
+use super::{invalid, read_ptr, Probe};
 
 const MAX_ID_UNITS: usize = 128;
 const MAX_NAME_UNITS: usize = 192;

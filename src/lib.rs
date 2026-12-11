@@ -33,11 +33,15 @@ mod bindings;
 #[cfg(windows)]
 mod diagnostics;
 #[cfg(windows)]
+mod discovery_cache;
+#[cfg(windows)]
 mod engine;
 #[cfg(windows)]
 mod entity;
 #[cfg(windows)]
 mod game_state;
+#[cfg(windows)]
+mod movement;
 #[cfg(windows)]
 pub mod platform;
 #[cfg(windows)]

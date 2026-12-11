@@ -311,7 +311,7 @@ impl Process {
         Ok(pe_offset as usize)
     }
 
-    fn read_exact<const N: usize>(&self, address: usize) -> io::Result<[u8; N]> {
+    pub(crate) fn read_exact<const N: usize>(&self, address: usize) -> io::Result<[u8; N]> {
         let mut buffer = [0u8; N];
         self.read_into(address, &mut buffer)?;
         Ok(buffer)
@@ -486,8 +486,9 @@ fn utf16_z_to_string(buffer: &[u16]) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::AUTO_PROCESS_NAMES;
     use crate::{poe1, poe2};
+
+    use super::AUTO_PROCESS_NAMES;
 
     #[test]
     fn automatic_discovery_covers_both_games_executable_names() {

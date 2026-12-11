@@ -8,12 +8,14 @@ use super::Probe;
 
 pub struct Adapter {
     probe: Probe,
+    hotbar_block_offset: crate::discovery_cache::DiscoveryCache<usize>,
 }
 
 impl Adapter {
     pub fn probe(process: &Process) -> io::Result<Self> {
         Ok(Self {
             probe: super::probe(process)?,
+            hotbar_block_offset: Default::default(),
         })
     }
 
@@ -23,6 +25,25 @@ impl Adapter {
 
     pub fn into_probe(self) -> Probe {
         self.probe
+    }
+
+    pub(crate) fn hotbar_readiness(&mut self, process: &Process) -> io::Result<(&Probe, usize)> {
+        let offset = *self
+            .hotbar_block_offset
+            .get_or_try_init(std::time::Instant::now(), || {
+                super::hotbar::discover_block_offset(process, &self.probe)
+            })?;
+        Ok((&self.probe, offset))
+    }
+
+    pub fn character_name(&self, process: &Process) -> io::Result<String> {
+        super::reader::with_player(process, &self.probe, || {
+            super::player_name::read(
+                process,
+                self.probe.local_player,
+                super::offsets::PLAYER_NAME,
+            )
+        })
     }
 }
 

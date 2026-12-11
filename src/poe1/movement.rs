@@ -11,7 +11,7 @@ use super::offsets::ACTOR_ANIMATION_ID;
 use super::{invalid, Probe};
 
 pub const RUN_ANIMATION_ID: i32 = 4;
-pub const SAMPLE_MAX_GAP: Duration = Duration::from_millis(350);
+pub const SAMPLE_MAX_GAP: Duration = crate::movement::SAMPLE_MAX_GAP;
 
 #[derive(Debug, Default)]
 pub struct MotionCache {
@@ -45,14 +45,12 @@ impl MotionCache {
 /// Resets after an interruption or large sampling gap (focus loss / area load / pause).
 #[derive(Debug, Default)]
 pub struct RunTracker {
-    started_at: Option<Instant>,
-    previous_sample_at: Option<Instant>,
+    timer: crate::movement::RunTracker,
 }
 
 impl RunTracker {
     pub fn reset(&mut self) {
-        self.started_at = None;
-        self.previous_sample_at = None;
+        self.timer.reset();
     }
 
     pub fn observe(&mut self, animation_id: Option<i32>, now: Instant, minimum: Duration) -> bool {
@@ -60,29 +58,9 @@ impl RunTracker {
             self.reset();
             return true;
         }
-        self.running_for(animation_id, now)
+        self.timer
+            .running_for(animation_id == Some(RUN_ANIMATION_ID), now)
             .is_some_and(|duration| duration >= minimum)
-    }
-
-    pub(crate) fn running_for(
-        &mut self,
-        animation_id: Option<i32>,
-        now: Instant,
-    ) -> Option<Duration> {
-        if animation_id != Some(RUN_ANIMATION_ID) {
-            self.reset();
-            return None;
-        }
-
-        let gap_too_large = self.previous_sample_at.is_some_and(|previous| {
-            now.checked_duration_since(previous)
-                .is_none_or(|elapsed| elapsed > SAMPLE_MAX_GAP)
-        });
-        if self.started_at.is_none() || gap_too_large {
-            self.started_at = Some(now);
-        }
-        self.previous_sample_at = Some(now);
-        self.started_at.map(|start| now.duration_since(start))
     }
 }
 

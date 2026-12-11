@@ -4,6 +4,12 @@ use std::io;
 use std::thread;
 use std::time::{Duration, Instant};
 
+use windows_sys::Win32::Foundation::FILETIME;
+use windows_sys::Win32::System::Threading::{GetCurrentProcess, GetProcessTimes};
+
+use crate::process::Process;
+use crate::session::GameSession;
+
 use super::buffs::BONE_OFFERING_BUFF;
 use super::config::Poe1SkillsConfig;
 use super::movement::RUN_ANIMATION_ID;
@@ -12,10 +18,6 @@ use super::skill_rules::{
     IMMORTAL_CALL_BUFF, MOLTEN_SHELL_BUFF, SPIRIT_OFFERING_BUFF, STEELSKIN_BUFF,
 };
 use super::skills::SkillId;
-use crate::process::Process;
-use crate::session::GameSession;
-use windows_sys::Win32::Foundation::FILETIME;
-use windows_sys::Win32::System::Threading::{GetCurrentProcess, GetProcessTimes};
 
 const POLL_INTERVAL: Duration = Duration::from_millis(250);
 const REPORT_INTERVAL: Duration = Duration::from_secs(1);

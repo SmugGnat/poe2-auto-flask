@@ -121,6 +121,7 @@ impl RuleSettings {
 
     pub fn validate(
         &self,
+        game: Game,
         toggle: Option<AutomationKey>,
         reserved: &[KeyBinding],
     ) -> io::Result<()> {
@@ -135,7 +136,7 @@ impl RuleSettings {
             if rule.id == 0 || !ids.insert(rule.id) {
                 return Err(invalid("Custom rules require distinct, nonzero IDs"));
             }
-            rule.validate()?;
+            rule.validate(game)?;
             for (index, branch) in rule
                 .branches
                 .iter()
@@ -194,7 +195,7 @@ impl Rule {
         }
     }
 
-    fn validate(&self) -> io::Result<()> {
+    fn validate(&self, game: Game) -> io::Result<()> {
         if self.name.trim().is_empty()
             || self.name.chars().count() > 80
             || self.name.chars().any(char::is_control)
@@ -214,7 +215,7 @@ impl Rule {
             )));
         }
         for (index, branch) in self.branches.iter().enumerate() {
-            branch.validate(self, index)?;
+            branch.validate(game, self, index)?;
         }
         Ok(())
     }
@@ -239,7 +240,7 @@ impl Default for Branch {
 }
 
 impl Branch {
-    fn validate(&self, rule: &Rule, index: usize) -> io::Result<()> {
+    fn validate(&self, game: Game, rule: &Rule, index: usize) -> io::Result<()> {
         if !(1..=MAX_GROUPS).contains(&self.groups.len()) {
             return Err(invalid(format!(
                 "{} · Use 1–{MAX_GROUPS} condition groups",
@@ -261,7 +262,7 @@ impl Branch {
             }
         }
         self.action
-            .validate()
+            .validate(game)
             .map_err(|(field, message)| RuleFieldError::at(rule, index, None, field, message))
     }
 
@@ -383,6 +384,9 @@ pub enum Field {
     Life,
     Mana,
     Shield,
+    Ward,
+    WardPercent,
+    Rage,
     PlayerBuff,
     BuffCopies,
     BuffSeconds,
@@ -392,6 +396,10 @@ pub enum Field {
     SkillPresent,
     SkillReady,
     SkillUsesRemaining,
+    SkillCombo,
+    SkillAmmo,
+    SkillGlory,
+    SkillMonsterPower,
     ExertedAttacks,
     AreaName,
     AreaType,
@@ -402,6 +410,18 @@ pub enum Field {
 
 impl Field {
     pub fn supports(self, game: Game) -> bool {
+        if matches!(
+            self,
+            Self::Rage
+                | Self::SkillCombo
+                | Self::SkillAmmo
+                | Self::SkillGlory
+                | Self::SkillMonsterPower
+                | Self::Ward
+                | Self::WardPercent
+        ) {
+            return game == Game::Poe2;
+        }
         game == Game::Poe1
             || matches!(
                 self,
@@ -416,6 +436,14 @@ impl Field {
                     | Self::PlayerBuff
                     | Self::BuffCopies
                     | Self::BuffSeconds
+                    | Self::BuffStacks
+                    | Self::SkillPresent
+                    | Self::SkillReady
+                    | Self::SkillUsesRemaining
+                    | Self::NearbyEnemies
+                    | Self::NearbyCorpses
+                    | Self::OwnedEntityCount
+                    | Self::OwnedEntityBuff
             )
     }
 
@@ -429,6 +457,10 @@ impl Field {
                 | Self::SkillPresent
                 | Self::SkillReady
                 | Self::SkillUsesRemaining
+                | Self::SkillCombo
+                | Self::SkillAmmo
+                | Self::SkillGlory
+                | Self::SkillMonsterPower
                 | Self::ExertedAttacks
                 | Self::AreaName
                 | Self::AreaType
@@ -446,7 +478,14 @@ impl Field {
     pub fn is_skill(self) -> bool {
         matches!(
             self,
-            Self::SkillPresent | Self::SkillReady | Self::SkillUsesRemaining | Self::ExertedAttacks
+            Self::SkillPresent
+                | Self::SkillReady
+                | Self::SkillUsesRemaining
+                | Self::SkillCombo
+                | Self::SkillAmmo
+                | Self::SkillGlory
+                | Self::SkillMonsterPower
+                | Self::ExertedAttacks
         )
     }
 
@@ -476,11 +515,12 @@ impl Field {
 
     pub fn max(self) -> u32 {
         match self {
-            Self::LifePercent | Self::ManaPercent | Self::ShieldPercent => 100,
-            Self::Life | Self::Mana | Self::Shield => 10_000_000,
+            Self::LifePercent | Self::ManaPercent | Self::ShieldPercent | Self::WardPercent => 100,
+            Self::Life | Self::Mana | Self::Shield | Self::Ward => 10_000_000,
             Self::BuffSeconds => 86_400,
-            Self::BuffStacks | Self::ExertedAttacks => i16::MAX as u32,
-            Self::SkillUsesRemaining => 128,
+            Self::Rage | Self::BuffStacks | Self::ExertedAttacks => i16::MAX as u32,
+            Self::SkillUsesRemaining | Self::SkillCombo => 128,
+            Self::SkillAmmo | Self::SkillGlory | Self::SkillMonsterPower => u16::MAX as u32,
             Self::OwnedEntityCount => 128,
             Self::BuffCopies | Self::NearbyEnemies | Self::NearbyCorpses => 512,
             _ => 1,
@@ -594,7 +634,7 @@ impl Condition {
     }
 }
 
-fn valid_identifier(id: &str) -> bool {
+pub(crate) fn valid_identifier(id: &str) -> bool {
     !id.is_empty()
         && id.len() <= 128
         && id
@@ -658,7 +698,7 @@ impl RuleAction {
         skill_binding(&self.key, "Custom skill keybind").map(Some)
     }
 
-    fn validate(&self) -> Result<(), (RuleField, String)> {
+    fn validate(&self, game: Game) -> Result<(), (RuleField, String)> {
         if self
             .flask_slot
             .is_some_and(|slot| !(1..=MAX_FLASK_SLOT).contains(&slot))
@@ -668,10 +708,14 @@ impl RuleAction {
         if self.flask_slot.is_none() && !valid_identifier(&self.skill) {
             return Err((RuleField::Skill, "Enter the action's exact skill ID".into()));
         }
-        if !(1_000..=300_000).contains(&self.interval_ms) {
+        let min_interval = match game {
+            Game::Poe1 => 1_000,
+            Game::Poe2 => 300,
+        };
+        if !(min_interval..=300_000).contains(&self.interval_ms) {
             return Err((
                 RuleField::Interval,
-                "Minimum interval must be 1000–300000 ms".into(),
+                format!("Minimum interval must be {min_interval}–300000 ms"),
             ));
         }
         if self.movement.min_run_ms == u32::MAX {
@@ -687,133 +731,4 @@ impl RuleAction {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn condition(field: Field, evaluator: Evaluator, value: u32) -> Condition {
-        Condition {
-            field,
-            evaluator,
-            value,
-            ..Default::default()
-        }
-    }
-
-    #[test]
-    fn numerical_evaluators_handle_strict_and_inclusive_boundaries() {
-        let expected = [
-            [false, true, false],
-            [true, false, true],
-            [false, false, true],
-            [false, true, true],
-            [true, false, false],
-            [true, true, false],
-        ];
-        for (evaluator, outcomes) in Evaluator::ALL.into_iter().zip(expected) {
-            assert_eq!(
-                [79.9, 80.0, 80.1].map(|value| evaluator.test(value, 80.0)),
-                outcomes
-            );
-        }
-    }
-
-    #[test]
-    fn missing_facts_cannot_satisfy_negation_or_required_groups() {
-        let mut branch = Branch {
-            groups: vec![
-                Group {
-                    mode: MatchMode::Any,
-                    conditions: vec![
-                        condition(Field::LifePercent, Evaluator::AtLeast, 80),
-                        condition(Field::ShieldPercent, Evaluator::Less, 40),
-                    ],
-                },
-                Group {
-                    mode: MatchMode::All,
-                    conditions: vec![condition(Field::PlayerBuff, Evaluator::NotEqual, 1)],
-                },
-            ],
-            ..Default::default()
-        };
-        let no_buff_sample = |check: &Condition| match check.field {
-            Field::LifePercent => Some(90.0),
-            _ => None,
-        };
-        assert_eq!(branch.evaluate(no_buff_sample), Match::Unavailable);
-        assert_eq!(
-            branch.evaluate(|c| if c.field == Field::PlayerBuff {
-                Some(0.0)
-            } else {
-                no_buff_sample(c)
-            }),
-            Match::Yes
-        );
-        branch.mode = MatchMode::Any;
-        assert_eq!(branch.evaluate(no_buff_sample), Match::Yes);
-        assert_eq!(branch.evaluate(|_| None), Match::Unavailable);
-    }
-
-    #[test]
-    fn enabled_rules_reject_normalized_key_collisions() {
-        let mut first = Rule::new(1);
-        first.enabled = true;
-        let mut second = Rule::new(2);
-        second.enabled = true;
-        second.branches[0].action.key = "ctrl+t".into();
-        let mut data = RuleSettings {
-            enabled: true,
-            rules: vec![first, second],
-        };
-        assert!(data
-            .validate(None, &[])
-            .unwrap_err()
-            .to_string()
-            .contains("already used by"));
-        data.enabled = false;
-        data.validate(None, &[]).unwrap();
-        data.enabled = true;
-        data.rules[1].enabled = false;
-        data.validate(None, &[]).unwrap();
-        let key = data.rules[0].branches[0].action.binding().unwrap().unwrap();
-        assert!(data
-            .validate(None, &[key])
-            .unwrap_err()
-            .to_string()
-            .contains("preset"));
-        data.rules[0].branches[0].action.key = AutomationKey::default().label();
-        assert!(data
-            .validate(Some(AutomationKey::default()), &[])
-            .unwrap_err()
-            .to_string()
-            .contains("shortcut"));
-    }
-
-    #[test]
-    fn game_neutral_toml_round_trips_nested_branches() {
-        let mut rule = Rule::new(4);
-        rule.branches.push(Branch::default());
-        rule.branches[1].groups.push(Group {
-            mode: MatchMode::All,
-            conditions: vec![Condition {
-                field: Field::NearbyEnemies,
-                value: 3,
-                radius: 100,
-                rarity: 2,
-                ..Default::default()
-            }],
-        });
-        let settings = RuleSettings {
-            enabled: true,
-            rules: vec![rule],
-        };
-        let encoded = toml::to_string(&settings).unwrap();
-        let decoded: RuleSettings = toml::from_str(&encoded).unwrap();
-        assert_eq!(settings, decoded);
-        for game in [Game::Poe1, Game::Poe2] {
-            assert!(Field::ManaPercent.supports(game));
-            assert!(Field::BuffSeconds.supports(game));
-        }
-        assert!(Field::NearbyEnemies.supports(Game::Poe1));
-        assert!(!Field::NearbyEnemies.supports(Game::Poe2));
-    }
-}
+mod tests;

@@ -1,5 +1,3 @@
-use crate::runtime::{BackendControl, Connection};
-use crate::{poe1, poe2};
 use std::io::{self, IsTerminal, Write};
 use std::time::Duration;
 
@@ -8,7 +6,9 @@ use crate::diagnostics::FailureMonitor;
 use crate::game::Game;
 use crate::platform::running_under_wine;
 use crate::process::Process;
+use crate::runtime::{BackendControl, Connection};
 use crate::session::GameSession;
+use crate::{poe1, poe2};
 
 const PROCESS_RETRY_INTERVAL: Duration = Duration::from_secs(1);
 const GAME_STATE_RETRY_INTERVAL: Duration = Duration::from_secs(1);

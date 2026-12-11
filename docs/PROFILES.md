@@ -30,6 +30,7 @@ automation_key = "F11"
 
 [ui]
 hide_to_tray_on_close = true
+scale_percent = 150
 
 [ui.window]
 x = 120
@@ -50,11 +51,13 @@ immortal_call_expanded = true
 ```
 
 `automation_key` may be omitted for F11. It accepts one letter, digit or
-F1–F12. The optional `[ui.window]` stores normal physical size and position;
+F1–F12. Omit `ui.scale_percent` for System scaling, or set it to 100, 125,
+150, 170, 175, or 200. The scale applies at app startup. The optional
+`[ui.window]` stores normal physical size and position;
 `x`/`y` may be absent where placement cannot be queried. No window table is
 needed before a placement has been saved. `[ui.skills]` remembers expanded
 sections across restarts; all sections default to expanded when omitted.
-Geometry, tray and section-layout changes do not reload automation rules or
+Scale, geometry, tray and section-layout changes do not reload automation rules or
 disable automation. Shortcut changes do disable it.
 
 A PoE1 profile (optional settings omitted):

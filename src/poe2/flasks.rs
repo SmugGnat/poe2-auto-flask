@@ -1,10 +1,14 @@
 //! PoE2-specific two-slot flask inventory and charge sampling.
 use std::io;
 
+use crate::process::Process;
+
+use super::memory::resolve_component;
+use super::memory::{invalid, u64_at, valid_ptr};
 use super::offsets::flasks::*;
 use super::{Probe, FLASK_SLOT_COUNT};
-use crate::entity::resolve_component;
-use crate::process::Process;
+
+pub const FLASK_SLOT_NAMES: [&str; FLASK_SLOT_COUNT] = ["Life", "Mana"];
 
 const FLASK_INVENTORY_ID: i32 = 12;
 
@@ -214,7 +218,7 @@ pub fn sample_flask_charges(
         if inventory_item_raw == 0 {
             continue;
         }
-        if !plausible_ptr(inventory_item_raw) {
+        if !valid_ptr(inventory_item_raw) {
             return Err(invalid(format!(
                 "flask slot {} has an invalid inventory-item pointer",
                 slot + 1
@@ -253,8 +257,8 @@ pub fn sample_flask_charges_fast(
 
     // ServerData and LocalPlayer are 0x20 apart, so validate both with one process read.
     let player_info_bytes = process.read_bytes(player_info, PLAYER_INFO_LOCAL_PLAYER + 8)?;
-    let current_server_data = read_u64_from(&player_info_bytes, 0) as usize;
-    let current_player = read_u64_from(&player_info_bytes, PLAYER_INFO_LOCAL_PLAYER) as usize;
+    let current_server_data = u64_at(&player_info_bytes, 0) as usize;
+    let current_player = u64_at(&player_info_bytes, PLAYER_INFO_LOCAL_PLAYER) as usize;
     if current_player != probe.local_player {
         return Err(io::Error::new(
             io::ErrorKind::Interrupted,
@@ -270,8 +274,8 @@ pub fn sample_flask_charges_fast(
 
     // Read the vector header and the two flask-slot pointers in one call each.
     let header = process.read_bytes(probe.flask_inventory + INVENTORY_ITEM_LIST, 16)?;
-    let item_first = read_u64_from(&header, 0) as usize;
-    let item_last = read_u64_from(&header, 8) as usize;
+    let item_first = u64_at(&header, 0) as usize;
+    let item_last = u64_at(&header, 8) as usize;
     let item_cells = validate_vector_range(
         item_first,
         item_last,
@@ -290,12 +294,12 @@ pub fn sample_flask_charges_fast(
     let mut slots: [Option<FlaskChargeState>; FLASK_SLOT_COUNT] = [None; FLASK_SLOT_COUNT];
 
     for (slot, output) in slots.iter_mut().enumerate() {
-        let inventory_item = read_u64_from(&slot_pointers, slot * 8) as usize;
+        let inventory_item = u64_at(&slot_pointers, slot * 8) as usize;
         if inventory_item == 0 {
             cache.slots[slot] = None;
             continue;
         }
-        if !plausible_ptr(inventory_item) {
+        if !valid_ptr(inventory_item) {
             return Err(invalid(format!(
                 "flask slot {} has an invalid inventory-item pointer",
                 slot + 1
@@ -370,8 +374,8 @@ fn read_charge_values(
 ) -> io::Result<(i32, i32)> {
     // The internal pointer and current charge count fit in one 12-byte read.
     let bytes = process.read_bytes(charges_component + CHARGES_INTERNAL_PTR, 12)?;
-    let charges_internal = read_u64_from(&bytes, 0) as usize;
-    if !plausible_ptr(charges_internal) {
+    let charges_internal = u64_at(&bytes, 0) as usize;
+    if !valid_ptr(charges_internal) {
         return Err(invalid(format!(
             "flask slot {} has an invalid Charges internal pointer",
             slot + 1
@@ -418,7 +422,7 @@ fn validate_vector_range(
     if first == 0 && last == 0 {
         return Ok(0);
     }
-    if !plausible_ptr(first) || last < first {
+    if !valid_ptr(first) || last < first {
         return Err(invalid(format!("{label} has an invalid range")));
     }
     let bytes = last - first;
@@ -436,25 +440,9 @@ fn validate_vector_range(
 
 fn read_ptr(process: &Process, address: usize) -> io::Result<usize> {
     let value = process.read_u64(address)? as usize;
-    if plausible_ptr(value) {
+    if valid_ptr(value) {
         Ok(value)
     } else {
         Err(invalid(format!("invalid pointer at 0x{address:016X}")))
     }
-}
-
-fn read_u64_from(bytes: &[u8], offset: usize) -> u64 {
-    u64::from_le_bytes(
-        bytes[offset..offset + 8]
-            .try_into()
-            .expect("validated 8-byte field"),
-    )
-}
-
-fn plausible_ptr(value: usize) -> bool {
-    value >= 0x1_0000
-}
-
-fn invalid(message: impl Into<String>) -> io::Error {
-    io::Error::new(io::ErrorKind::InvalidData, message.into())
 }

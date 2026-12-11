@@ -5,6 +5,9 @@
   "gl_generator-0.14.0": [
     "https://raw.githubusercontent.com/brendanzab/gl-rs/ea503e8d5fb6d73c6030e6191ce738cd3bf3433e/LICENSE"
   ],
+  "iced-x86-1.22.0": [
+    "https://raw.githubusercontent.com/icedland/iced/cae65b1e90451f22c65f580d4acc752c8a486754/LICENSE.txt"
+  ],
   "khronos_api-3.1.0": [
     "https://raw.githubusercontent.com/brendanzab/gl-rs/f150967b1c44ae888e6676f93f639ebc82771bdc/LICENSE"
   ],

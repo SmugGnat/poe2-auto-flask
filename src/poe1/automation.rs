@@ -733,8 +733,9 @@ fn binding_label(state: &BindingState) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use crate::input::KeyModifier;
+
+    use super::*;
 
     #[test]
     fn local_flask_error_is_skippable_only_when_skill_policy_needs_it() {

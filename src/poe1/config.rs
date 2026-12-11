@@ -5,9 +5,10 @@ use std::io;
 
 use serde::{Deserialize, Serialize};
 
-use super::types::{FlaskType, UniqueFlask};
 use crate::config::{invalid, Config, FlaskConfig};
 use crate::input::{named_skill_key_code, AutomationKey, KeyBinding};
+
+use super::types::{FlaskType, UniqueFlask};
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]

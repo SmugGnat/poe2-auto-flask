@@ -12,6 +12,7 @@ This file is the UI architecture and behavior reference.
 | Slint main thread | Presentation, settings drafts, profile operations, window and tray |
 | Automation thread | Existing game readers, input, safety gates and 100 ms decision loop |
 | Status bridge thread | Coalesced backend status and demand-driven read-only telemetry |
+| Rule inspection worker | On-demand catalogs and Dry Run, with one replaceable pending request |
 | Instance listener | Waits for a second launch to request window restoration |
 | Native Linux launcher | Discovers the live Proton environment and launches the Windows app |
 
@@ -42,7 +43,7 @@ icon is used by the sidebar, tray, Windows executable and AppImage.
   Reset / Delete menus. Reset confirms inline and restores backend defaults.
   The last profile for each game is protected.
 - **Settings:** profile-specific Enable in hideouts, plus the app-wide
-  Enable / Disable Key and Close to system tray preferences.
+  Enable / Disable Key, UI Scale and Close to system tray preferences.
 - **Auto Flask menu:** Settings and Quit. The tray offers Open, Settings and Quit.
 
 Enabled skill headers have a muted disclosure arrow. Clicking the name or
@@ -100,13 +101,20 @@ to brief opening and interaction transitions.
 
 Rules adds opt-in, profile-owned skill and flask actions with condition groups
 and a read-only dry run. Edit Rule uses the main panel and keeps drafts when
-you return to the list. See [Custom rules](../docs/CUSTOM_RULES.md) for
-conditions and per-game availability.
+you return to the list. The condition picker hides entries unsupported by the
+selected game. See [Custom rules](../docs/CUSTOM_RULES.md) for conditions and
+per-game availability.
+
+The inspection worker reuses a separate read-only session for the selected
+game process. Requests replace pending work rather than starting new threads.
+Changes to the draft, selection or visibility invalidate outstanding results.
+Minimizing clears queued work; an already running bounded read can finish
+without updating the hidden UI. The worker waits without polling when idle.
 
 ## Sidebar data
 
 The compact sidebar contains the quick profile selector, connection and
-automation indicators, optional PoE1 name, Life/Mana/Shield and area.
+automation indicators, optional character name, Life/Mana/Shield and area.
 
 - Game text reports connection health. Its tooltip describes connection/errors.
 - The dot is green when automation is enabled and red when disabled. Its
@@ -115,12 +123,12 @@ automation indicators, optional PoE1 name, Life/Mana/Shield and area.
   when action is needed.
 - Vitals use unreserved maxima and comma grouping, such as `4,364/4,364`.
   Verified absent PoE1 Shield displays `0/0`; unavailable data uses a dash.
-- PoE1 character name is optional and has no tooltip. PoE2 names are deferred.
+- Character names are shown for either game when the current player can be verified.
 
 The bridge opens an independent read-only session through the validated game
 adapters and samples at most **twice per second while visible**. Failed reads
-clear telemetry, with slower retries after attach/read failures. The PoE1
-name is validated against the current player before display. A name failure
+clear telemetry, with slower retries after attach/read failures. The name is
+validated against the current player before display. A name failure
 omits only the name. Game data is interpreted by the backend, outside `.slint`.
 
 ## Hidden/minimized lifecycle
@@ -129,15 +137,16 @@ omits only the name. Game data is interpreted by the backend, outside `.slint`.
 draft notifications update dirty state immediately, independently of that
 timer. When hidden, minimized or fully covered by the selected fullscreen game:
 
-- Stop editor refresh and telemetry reads.
+- Stop editor refresh and live sidebar telemetry.
 - Cache backend status without scheduling Slint updates.
 - Dismiss menus/tooltips and stop tooltip timers.
 - Continue the independent automation thread and explicit shutdown handling.
 
 Restore requests fresh backend data, reconciles external files and restarts
 the editor timer without discarding unsaved drafts. A visible UI on another
-monitor continues to display live data. There are no periodic hidden redraws
-or presentation polling loops.
+monitor continues to display live data. While an open window is covered by
+PoE2, the read-only bridge can still collect buff names for the Rules editor
+with automation disabled. It stops this capture on minimize or close to tray.
 
 Normal launch is a Windows GUI program without a console. `--debug` attaches
 a console (or allocates one if needed) and runs existing read-only diagnostics
@@ -170,6 +179,11 @@ width = 780
 height = 552
 ```
 
+**Settings → Window → UI Scale** applies to both games after quitting and
+reopening Auto Flask. **System** follows the scale reported by Windows or
+Proton. Fixed values set an absolute app scale. An explicit
+`SLINT_SCALE_FACTOR` environment override takes priority.
+
 Placement saves only when changed, using the profile store's atomic replacement
 and external-edit protection. It is independent of profile Save/Discard and
 does not disable automation. An existing `window-state.toml` is imported only
@@ -197,8 +211,13 @@ game without activating either window; it does not change the game's window.
 
 **Known issue:** returning through Alt+Tab under Proton/KWin can leave parts
 of the UI undrawn. Taskbar/tray activation or minimizing and restoring redraws
-correctly. The cause remains unconfirmed. The tray context menu is OS-supplied
-and follows the platform's appearance.
+correctly. The cause remains unconfirmed.
+
+The Windows and Proton tray icon uses a native-size image from the executable.
+Its context menu uses the same Slint rows, font and scale as the main window.
+It opens beside the tray pointer. When focused, it dismisses on Escape or
+loss of focus.
+Open and Settings restore and activate the main window.
 
 ## Source files
 
@@ -207,17 +226,23 @@ and follows the platform's appearance.
 | `ui/main.slint` | Pages, shared controls, menus, tooltip state, tray |
 | `src/main.rs` | Editor drafts, callbacks, persistence, presentation lifecycle |
 | `src/rules_ui.rs` | Rule drafts, selection, validation and on-demand previews |
+| `src/rules_ui/inspection.rs` | Bounded inspection queue and reusable read-only reader |
 | `src/backend_host.rs` | Automation worker lifetime, status bridge, telemetry formatting |
 | `src/desktop.rs` | Console attachment, instance event/mutex, Win32 repaint/stacking |
+| `src/tray.rs` | Notification icon and tray menu actions |
 | `build.rs` | Slint compilation, Windows icon and version resources |
 | `../src/runtime.rs` | Owned backend snapshots and bounded command/status channels |
 | `../src/telemetry.rs` | Independent presentation-only reader |
 | `../src/profiles.rs` | Durable profiles, global preferences and atomic/conflict-safe saves |
 
+Short unit suites stay at the end of their module; longer suites live in child
+`tests.rs` files. See [development conventions](../docs/DEVELOPMENT.md).
+
 ## Build, packaging and validation
 
-See the [root build instructions](../README.md#build-and-development-workflow)
-for formatting, Clippy, both Windows test suites and the launcher checks.
+See the [root build instructions](../README.md#build-from-source) for packaging
+and the [development guide](../docs/DEVELOPMENT.md#local-checks) for formatting,
+Clippy, both Windows test suites and the launcher checks.
 Use the official Slint skill for `.slint` work; compile and inspect a render
 after UI edits. Non-release builds retain compiler metadata for click-level
 Slint regression tests. Release builds omit that test metadata.
@@ -239,6 +264,8 @@ Local validation includes Rust tests under isolated Proton, Linux launcher
 and desktop launch-routing tests, release cross-builds and AppImage assembly.
 User live PoE1/Proton testing confirmed profiles, settings, status/name data,
 automation, tray/minimize behavior and the fullscreen click-through fix.
-Broader native Windows/PoE2 checks are deferred. A preliminary user performance
-check found automation comparable to the existing helper and negligible UI CPU;
-the final full external performance review follows the `develop` CI build.
+User live PoE2 testing also covers resource/buff reads, skill counters, hotbar
+readiness, command skills, owned entities, movement and custom flask/skill
+actions. Coverage depends on the characters available; it does not establish
+support for every skill or encounter. Performance is assessed externally by
+the user after the final build.

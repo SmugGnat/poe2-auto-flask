@@ -22,7 +22,9 @@ use windows_sys::Win32::System::Threading::{
 
 use crate::{AppWindow, Presentation};
 
-fn native_handle(window: &slint::Window) -> Option<windows_sys::Win32::Foundation::HWND> {
+pub(super) fn native_handle(
+    window: &slint::Window,
+) -> Option<windows_sys::Win32::Foundation::HWND> {
     use slint::winit_030::winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
     window
         .with_winit_window(|native| {
@@ -35,18 +37,47 @@ fn native_handle(window: &slint::Window) -> Option<windows_sys::Win32::Foundatio
         .flatten()
 }
 
+pub fn activate_window(window: &slint::Window) {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        BringWindowToTop, IsIconic, SetForegroundWindow, ShowWindow, SW_RESTORE,
+    };
+    if let Some(hwnd) = native_handle(window) {
+        // SAFETY: This is our own window and the call follows a tray action.
+        unsafe {
+            if IsIconic(hwnd) != 0 {
+                ShowWindow(hwnd, SW_RESTORE);
+            }
+            BringWindowToTop(hwnd);
+            SetForegroundWindow(hwnd);
+        }
+    }
+}
+
 pub fn prepare_window(window: &slint::Window) -> io::Result<()> {
+    prepare_native_window(window, false)
+}
+
+pub fn prepare_popup(window: &slint::Window) -> io::Result<()> {
+    prepare_native_window(window, true)
+}
+
+fn prepare_native_window(window: &slint::Window, popup: bool) -> io::Result<()> {
     use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
     use windows_sys::Win32::Graphics::Gdi::{
         FillRect, GetStockObject, SetDCBrushColor, DC_BRUSH, HDC,
     };
     use windows_sys::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass};
     use windows_sys::Win32::UI::WindowsAndMessaging::{
-        GetClientRect, GetWindowLongW, SetWindowLongW, SetWindowPos, GWL_STYLE, STYLESTRUCT,
-        SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, WM_ERASEBKGND,
-        WM_NCDESTROY, WM_STYLECHANGING, WS_CAPTION,
+        GetClientRect, GetWindowLongW, SetWindowLongW, SetWindowPos, GWL_EXSTYLE, GWL_STYLE,
+        STYLESTRUCT, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER,
+        WM_ERASEBKGND, WM_NCDESTROY, WM_STYLECHANGING, WS_CAPTION, WS_EX_APPWINDOW,
+        WS_EX_TOOLWINDOW, WS_MAXIMIZEBOX, WS_MINIMIZEBOX, WS_POPUP, WS_SYSMENU, WS_THICKFRAME,
     };
     const WINDOW_SUBCLASS: usize = 0xAF110;
+    const SUPPRESS_CAPTION: usize = 1;
+    const POPUP: usize = 2;
+    const POPUP_FRAME: u32 =
+        WS_CAPTION | WS_THICKFRAME | WS_SYSMENU | WS_MINIMIZEBOX | WS_MAXIMIZEBOX;
 
     unsafe extern "system" fn window_proc(
         hwnd: HWND,
@@ -54,7 +85,7 @@ pub fn prepare_window(window: &slint::Window) -> io::Result<()> {
         wparam: WPARAM,
         lparam: LPARAM,
         id: usize,
-        suppress_caption: usize,
+        flags: usize,
     ) -> LRESULT {
         unsafe {
             if message == WM_ERASEBKGND {
@@ -71,14 +102,19 @@ pub fn prepare_window(window: &slint::Window) -> io::Result<()> {
                         return 1;
                     }
                 }
-            } else if message == WM_STYLECHANGING
-                && wparam as i32 == GWL_STYLE
-                && suppress_caption != 0
-                && lparam != 0
-            {
-                // Winit can reapply the caption style when showing or restoring.
+            } else if message == WM_STYLECHANGING && lparam != 0 {
+                // Winit can reapply window styles when showing or restoring.
                 let styles = &mut *(lparam as *mut STYLESTRUCT);
-                styles.styleNew &= !WS_CAPTION;
+                match wparam as i32 {
+                    GWL_STYLE if flags & POPUP != 0 => {
+                        styles.styleNew = (styles.styleNew & !POPUP_FRAME) | WS_POPUP;
+                    }
+                    GWL_STYLE if flags & SUPPRESS_CAPTION != 0 => styles.styleNew &= !WS_CAPTION,
+                    GWL_EXSTYLE if flags & POPUP != 0 => {
+                        styles.styleNew = (styles.styleNew & !WS_EX_APPWINDOW) | WS_EX_TOOLWINDOW;
+                    }
+                    _ => {}
+                }
             } else if message == WM_NCDESTROY {
                 RemoveWindowSubclass(hwnd, Some(window_proc), id);
             }
@@ -88,19 +124,23 @@ pub fn prepare_window(window: &slint::Window) -> io::Result<()> {
 
     let hwnd =
         native_handle(window).ok_or_else(|| io::Error::other("Native window unavailable"))?;
-    let suppress_caption = !poe2_auto_flask::platform::running_under_wine();
+    let flags = if popup {
+        POPUP
+    } else if !poe2_auto_flask::platform::running_under_wine() {
+        SUPPRESS_CAPTION
+    } else {
+        0
+    };
     // Install on the UI thread while the HWND is still hidden.
     unsafe {
-        if SetWindowSubclass(
-            hwnd,
-            Some(window_proc),
-            WINDOW_SUBCLASS,
-            usize::from(suppress_caption),
-        ) == 0
-        {
+        if SetWindowSubclass(hwnd, Some(window_proc), WINDOW_SUBCLASS, flags) == 0 {
             return Err(io::Error::last_os_error());
         }
-        if suppress_caption {
+        if popup {
+            // Apply the subclass's popup styles before showing the window.
+            SetWindowLongW(hwnd, GWL_STYLE, GetWindowLongW(hwnd, GWL_STYLE));
+            SetWindowLongW(hwnd, GWL_EXSTYLE, GetWindowLongW(hwnd, GWL_EXSTYLE));
+        } else if flags == SUPPRESS_CAPTION {
             // Winit keeps WS_CAPTION on frameless top-level windows for snapping.
             // A native caption can still paint over Slint's custom header.
             let style = GetWindowLongW(hwnd, GWL_STYLE) as u32;
@@ -340,8 +380,9 @@ impl Drop for Instance {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use windows_sys::Win32::Foundation::RECT;
+
+    use super::*;
 
     #[test]
     fn fullscreen_coverage_does_not_suspend_a_second_monitor_ui() {

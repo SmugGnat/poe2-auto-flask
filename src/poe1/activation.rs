@@ -210,5 +210,4 @@ fn resource_current(vitals: LiveVitals, kind: FlaskType) -> Option<i32> {
 }
 
 #[cfg(test)]
-#[path = "activation_tests.rs"]
 mod tests;

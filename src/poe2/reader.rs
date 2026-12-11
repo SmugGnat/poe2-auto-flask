@@ -1,12 +1,14 @@
 //! Validated read-only PoE2 memory reader and bounded offset fallback.
 use std::collections::HashSet;
 use std::io;
+use std::sync::Arc;
 
-use super::layout::prioritized_offsets;
-use super::offsets::*;
-use crate::entity::resolve_component;
 use crate::game_state::{LiveVitals, VitalPool};
 use crate::process::{PeSection, Process};
+
+use super::memory::prioritized_offsets;
+use super::memory::resolve_component;
+use super::offsets::*;
 
 const MAX_METADATA_CHARS: usize = 256;
 
@@ -29,6 +31,7 @@ pub struct Probe {
     pub health: VitalPool,
     pub mana: Option<VitalPool>,
     pub energy_shield: Option<VitalPool>,
+    pub(super) data: Arc<super::metadata::Metadata>,
 }
 
 pub fn probe(process: &Process) -> io::Result<Probe> {
@@ -47,7 +50,10 @@ pub fn probe(process: &Process) -> io::Result<Probe> {
     for &instruction in &matches {
         match probe_from_game_state_match(process, instruction, matches.len(), text_section.clone())
         {
-            Ok(probe) => return Ok(probe),
+            Ok(probe) => {
+                probe.data.prepare(process, &probe.text_section);
+                return Ok(probe);
+            }
             Err(error) => last_error = Some(error),
         }
     }
@@ -73,7 +79,14 @@ pub fn refresh(process: &Process, previous: &Probe) -> io::Result<Probe> {
         previous.aob_match_count,
         previous.text_section.clone(),
     ) {
-        Ok(probe) => Ok(probe),
+        Ok(mut probe) => {
+            if previous.data.invalidated() {
+                probe.data.prepare(process, &probe.text_section);
+            } else {
+                probe.data = Arc::clone(&previous.data);
+            }
+            Ok(probe)
+        }
         Err(error) => {
             if read_ptr(process, previous.game_state_slot).is_none() {
                 probe(process)
@@ -305,6 +318,7 @@ fn try_player_chain(
         health,
         mana: mana.map(|(_, pool)| pool),
         energy_shield: energy_shield.map(|(_, pool)| pool),
+        data: Arc::default(),
     })
 }
 
@@ -332,9 +346,67 @@ fn in_game_state_candidates(process: &Process, game_state: usize) -> Vec<usize> 
     result
 }
 
-fn read_metadata(process: &Process, entity: usize) -> Option<String> {
+pub(super) fn read_metadata(process: &Process, entity: usize) -> Option<String> {
     let details = read_ptr(process, entity + ENTITY_DETAILS_PTR)?;
     read_std_wstring(process, details + ENTITY_DETAILS_NAME)
+}
+
+pub(super) fn with_player<T>(
+    process: &Process,
+    probe: &Probe,
+    read: impl FnOnce() -> io::Result<T>,
+) -> io::Result<T> {
+    let identity = || {
+        if read_ptr(process, probe.in_game_state + probe.area_instance_offset)
+            != Some(probe.area_instance)
+            || read_ptr(process, probe.area_instance + probe.local_player_offset)
+                != Some(probe.local_player)
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::Interrupted,
+                "PoE2 player changed",
+            ));
+        }
+        let id = entity_id(process, probe.local_player)?;
+        if id == 0 || id >= 0x4000_0000 {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "PoE2 player ID unavailable",
+            ));
+        }
+        Ok(id)
+    };
+    let before = identity()?;
+    let result = read()?;
+    if identity()? != before {
+        return Err(io::Error::new(
+            io::ErrorKind::Interrupted,
+            "PoE2 player changed",
+        ));
+    }
+    Ok(result)
+}
+
+pub(crate) fn entity_id(process: &Process, entity: usize) -> io::Result<u32> {
+    Ok(u32::from_le_bytes(
+        process.read_exact(entity + super::offsets::buffs::ENTITY_ID)?,
+    ))
+}
+
+pub(crate) fn sample_ward(process: &Process, probe: &Probe) -> io::Result<VitalPool> {
+    with_player(process, probe, || {
+        let vital = probe.life_component + LIFE_WARD;
+        let bytes = process.read_exact::<{ VITAL_RESERVED_FLAT + VITAL_READ_LEN }>(vital)?;
+        let owner = super::memory::u64_at(&bytes, VITAL_OWNER) as usize;
+        let pool = decode_vital(&bytes[VITAL_RESERVED_FLAT..]);
+        if owner != probe.life_component
+            || !pool.looks_valid_or_zero()
+            || !(0..=pool.total).contains(&pool.current)
+        {
+            return Err(super::memory::invalid("PoE2 Runic Ward is unavailable"));
+        }
+        Ok(pool)
+    })
 }
 
 fn read_std_wstring(process: &Process, address: usize) -> Option<String> {
@@ -411,25 +483,24 @@ fn read_vital(process: &Process, address: usize) -> Option<VitalPool> {
     let bytes = process
         .read_bytes(address + VITAL_RESERVED_FLAT, VITAL_READ_LEN)
         .ok()?;
-    Some(VitalPool {
-        reserved_flat: read_i32_from(&bytes, 0),
-        reserved_fraction: read_i32_from(&bytes, VITAL_RESERVED_FRACTION - VITAL_RESERVED_FLAT),
-        total: read_i32_from(&bytes, VITAL_TOTAL - VITAL_RESERVED_FLAT),
-        current: read_i32_from(&bytes, VITAL_CURRENT - VITAL_RESERVED_FLAT),
-    })
+    Some(decode_vital(&bytes))
 }
 
-fn read_i32_from(bytes: &[u8], offset: usize) -> i32 {
-    i32::from_le_bytes(
-        bytes[offset..offset + 4]
-            .try_into()
-            .expect("validated 4-byte vital field"),
-    )
+fn decode_vital(bytes: &[u8]) -> VitalPool {
+    VitalPool {
+        reserved_flat: super::memory::i32_at(bytes, 0),
+        reserved_fraction: super::memory::i32_at(
+            bytes,
+            VITAL_RESERVED_FRACTION - VITAL_RESERVED_FLAT,
+        ),
+        total: super::memory::i32_at(bytes, VITAL_TOTAL - VITAL_RESERVED_FLAT),
+        current: super::memory::i32_at(bytes, VITAL_CURRENT - VITAL_RESERVED_FLAT),
+    }
 }
 
 fn read_ptr(process: &Process, address: usize) -> Option<usize> {
     let value = process.read_u64(address).ok()? as usize;
-    (value >= 0x1_0000).then_some(value)
+    super::memory::valid_ptr(value).then_some(value)
 }
 
 fn add_signed(base: usize, displacement: i64) -> io::Result<usize> {

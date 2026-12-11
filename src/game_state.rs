@@ -1,10 +1,21 @@
 //! Cross-game, read-only values. These represent what automation needs,
 //! not the in-process memory layout of either Path of Exile client.
 //! Each game adapter independently validates and constructs these values.
-use crate::process::Process;
 use std::io;
 
+use crate::process::Process;
+
 pub(crate) const MAX_VITAL_TOTAL: i32 = 10_000_000;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MovementState {
+    Idle,
+    Running,
+    SprintEnding,
+    /// PoE1 confirms the absence of its run animation.
+    NotRunning,
+    Other,
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct VitalPool {

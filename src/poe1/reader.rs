@@ -1,11 +1,12 @@
 //! Validated read-only PoE1 memory reader and narrow session recovery.
 use std::io;
 
-use super::layout::{self, Layout};
-use super::offsets::*;
 use crate::entity::resolve_component;
 use crate::game_state::{LiveVitals, VitalPool, MAX_VITAL_TOTAL};
 use crate::process::Process;
+
+use super::layout::{self, Layout};
+use super::offsets::*;
 
 const MAX_METADATA_CHARS: usize = 256;
 

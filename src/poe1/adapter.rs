@@ -55,7 +55,7 @@ impl Adapter {
     }
 
     pub fn character_name(&self, process: &Process) -> io::Result<String> {
-        super::player::name(process, &self.probe)
+        super::player_name::name(process, &self.probe)
     }
 
     pub fn verify_vitals(&self, process: &Process) -> io::Result<LiveVitals> {

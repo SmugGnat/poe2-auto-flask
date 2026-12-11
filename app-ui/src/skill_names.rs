@@ -13,6 +13,10 @@ static POE1: LazyLock<Catalog> =
 static POE2: LazyLock<Catalog> =
     LazyLock::new(|| load(include_str!("../data/poe2-skill-names.tsv")));
 
+pub(super) fn poe2_ids() -> impl Iterator<Item = &'static str> {
+    POE2.keys().copied()
+}
+
 fn load(source: &'static str) -> Catalog {
     source
         .lines()
@@ -30,7 +34,20 @@ pub(super) fn display(game: Game, id: &str) -> (Cow<'_, str>, i32) {
         Game::Poe1 => &POE1,
         Game::Poe2 => &POE2,
     };
-    if let Some(&(name, color)) = catalog.get(id.to_ascii_lowercase().as_str()) {
+    let key = id.to_ascii_lowercase();
+    let key = match (game, key.as_str()) {
+        (Game::Poe2, "runicfortress" | "runicfortressplayer") => "refutationplayer",
+        (Game::Poe2, "ceaselessrage" | "ceaselessrageplayer") => "eternalrageplayer",
+        _ => key.as_str(),
+    };
+    let metadata = catalog.get(key).or_else(|| {
+        if game == Game::Poe2 {
+            catalog.get(format!("{key}player").as_str())
+        } else {
+            None
+        }
+    });
+    if let Some(&(name, color)) = metadata {
         return (Cow::Borrowed(name), color);
     }
     if game == Game::Poe1 {
@@ -98,5 +115,16 @@ mod tests {
             ("Fireball".into(), 3)
         );
         assert_eq!(display(Game::Poe1, ""), ("".into(), 0));
+    }
+
+    #[test]
+    fn poe2_legacy_action_ids_display_the_granted_skill_names() {
+        for (action, grant, name) in [
+            ("RunicFortress", "RefutationPlayer", "Refutation"),
+            ("CeaselessRage", "EternalRagePlayer", "Eternal Rage"),
+        ] {
+            assert_eq!(display(Game::Poe2, action), display(Game::Poe2, grant));
+            assert_eq!(display(Game::Poe2, grant).0, name);
+        }
     }
 }

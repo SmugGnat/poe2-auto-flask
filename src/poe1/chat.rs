@@ -2,9 +2,10 @@
 //! Unknown or unreadable UI state blocks automation.
 use std::io;
 
+use crate::process::Process;
+
 use super::offsets::*;
 use super::{read_ptr, Probe};
-use crate::process::Process;
 
 const CHAT_ALPHA_ACTIVE: u32 = 0x8C;
 

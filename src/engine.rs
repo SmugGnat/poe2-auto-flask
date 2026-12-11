@@ -305,8 +305,9 @@ fn nap(
 
 #[cfg(test)]
 mod tests {
-    use super::{ArmLatch, ControlPause, TickOutcome, CONTROL_RELEASE_DELAY};
     use std::time::{Duration, Instant};
+
+    use super::{ArmLatch, ControlPause, TickOutcome, CONTROL_RELEASE_DELAY};
 
     #[test]
     fn ctrl_pause_extends_through_release_and_restarts_on_another_shortcut() {

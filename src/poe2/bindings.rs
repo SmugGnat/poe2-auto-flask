@@ -3,9 +3,11 @@ use std::fs::File;
 use std::io::{self, BufRead, BufReader};
 use std::path::{Path, PathBuf};
 
-use crate::bindings::{documents_path, invalid, parse_binding};
+use crate::bindings::{documents_path, invalid, parse_binding, parse_skill_binding};
 use crate::file_watch::{file_stamp, FileStamp};
 use crate::input::KeyBinding;
+
+use super::hotbar::SLOT_COUNT;
 
 const POE2_CONFIG_RELATIVE_PATH: [&str; 3] =
     ["My Games", "Path of Exile 2", "poe2_production_Config.ini"];
@@ -16,6 +18,7 @@ pub enum GameBindings {
         mode: KeyboardMode,
         life: KeyBinding,
         mana: KeyBinding,
+        skills: [Option<KeyBinding>; SLOT_COUNT],
     },
     Gamepad,
     UnsupportedMode(String),
@@ -47,7 +50,9 @@ pub enum BindingReload {
 impl GameBindings {
     pub fn summary(&self) -> String {
         match self {
-            Self::Keyboard { mode, life, mana } => format!(
+            Self::Keyboard {
+                mode, life, mana, ..
+            } => format!(
                 "PoE2 input: {} | Life {} | Mana {}",
                 mode.label(),
                 life.label(),
@@ -58,6 +63,13 @@ impl GameBindings {
                 format!("PoE2 input: {mode} (unsupported input mode)")
             }
             Self::Unavailable(error) => format!("PoE2 input bindings unavailable: {error}"),
+        }
+    }
+
+    pub(crate) fn skill_keys(&self) -> Option<&[Option<KeyBinding>; SLOT_COUNT]> {
+        match self {
+            Self::Keyboard { skills, .. } => Some(skills),
+            _ => None,
         }
     }
 }
@@ -96,6 +108,11 @@ impl BindingManager {
 
     pub fn current(&self) -> &GameBindings {
         &self.current
+    }
+
+    pub(crate) fn is_current(&self) -> bool {
+        self.observed_stamp.is_some()
+            && file_stamp(&self.path).is_ok_and(|stamp| stamp == self.observed_stamp)
     }
 
     pub fn check_for_reload(&mut self) -> BindingReload {
@@ -185,6 +202,8 @@ fn parse_reader<R: BufRead>(reader: R, path: &Path) -> io::Result<GameBindings> 
     let mut action_mana = None;
     let mut wasd_life = None;
     let mut wasd_mana = None;
+    let mut action_skills = [None; SLOT_COUNT];
+    let mut wasd_skills = [None; SLOT_COUNT];
 
     for line in reader.lines() {
         let line = line.map_err(|error| {
@@ -223,6 +242,20 @@ fn parse_reader<R: BufRead>(reader: R, path: &Path) -> io::Result<GameBindings> 
             (Section::Action, "use_flask_in_slot2") => action_mana = Some(value.to_string()),
             (Section::Wasd, "use_flask_in_slot1") => wasd_life = Some(value.to_string()),
             (Section::Wasd, "use_flask_in_slot2") => wasd_mana = Some(value.to_string()),
+            (Section::Action | Section::Wasd, _) => {
+                if let Some(index) = key
+                    .strip_prefix("use_bound_skill")
+                    .and_then(|number| number.parse::<usize>().ok())
+                    .and_then(|number| number.checked_sub(1))
+                    .filter(|&index| index < SLOT_COUNT)
+                {
+                    let skills = match section {
+                        Section::Wasd => &mut wasd_skills,
+                        _ => &mut action_skills,
+                    };
+                    skills[index] = parse_skill_binding(path, key, value).ok();
+                }
+            }
             _ => {}
         }
     }
@@ -233,8 +266,11 @@ fn parse_reader<R: BufRead>(reader: R, path: &Path) -> io::Result<GameBindings> 
             KeyboardMode::MouseAndKeyboard,
             action_life,
             action_mana,
+            action_skills,
         ),
-        ParsedInputMode::Wasd => keyboard_bindings(path, KeyboardMode::Wasd, wasd_life, wasd_mana),
+        ParsedInputMode::Wasd => {
+            keyboard_bindings(path, KeyboardMode::Wasd, wasd_life, wasd_mana, wasd_skills)
+        }
         ParsedInputMode::Gamepad => Ok(GameBindings::Gamepad),
         ParsedInputMode::Unsupported(mode) => Ok(GameBindings::UnsupportedMode(mode)),
     }
@@ -245,6 +281,7 @@ fn keyboard_bindings(
     mode: KeyboardMode,
     life: Option<String>,
     mana: Option<String>,
+    skills: [Option<KeyBinding>; SLOT_COUNT],
 ) -> io::Result<GameBindings> {
     let life = life.ok_or_else(|| invalid(path, "use_flask_in_slot1 is missing"))?;
     let mana = mana.ok_or_else(|| invalid(path, "use_flask_in_slot2 is missing"))?;
@@ -252,6 +289,7 @@ fn keyboard_bindings(
         mode,
         life: parse_binding(path, "use_flask_in_slot1", &life)?,
         mana: parse_binding(path, "use_flask_in_slot2", &mana)?,
+        skills,
     })
 }
 
@@ -284,8 +322,10 @@ mod tests {
     use std::io::Cursor;
     use std::path::Path;
 
-    use super::{parse_reader, GameBindings, KeyboardMode};
     use crate::input::{KeyBinding, KeyModifier};
+
+    use super::SLOT_COUNT;
+    use super::{parse_reader, GameBindings, KeyboardMode};
 
     #[test]
     fn wasd_uses_wasd_section_and_shift_modifier() {
@@ -305,6 +345,7 @@ use_flask_in_slot2=50
                 mode: KeyboardMode::Wasd,
                 life: KeyBinding::new(81, KeyModifier::Shift),
                 mana: KeyBinding::new(50, KeyModifier::None),
+                skills: [None; SLOT_COUNT],
             }
         );
     }
@@ -327,8 +368,26 @@ use_flask_in_slot2=50
                 mode: KeyboardMode::MouseAndKeyboard,
                 life: KeyBinding::new(65, KeyModifier::Control),
                 mana: KeyBinding::new(66, KeyModifier::Alt),
+                skills: [None; SLOT_COUNT],
             }
         );
+    }
+
+    #[test]
+    fn skill_slots_use_the_active_keyboard_section() {
+        let text = "user_input_mode=wasd\n\
+            [ACTION_KEYS]\nuse_bound_skill4=87\n\
+            [WASD_ACTION_KEYS]\nuse_flask_in_slot1=49\nuse_flask_in_slot2=50\n\
+            use_bound_skill1=1\nuse_bound_skill2=4\nuse_bound_skill3=2\n\
+            use_bound_skill4=81\nuse_bound_skill9=81 2\nuse_bound_skill13=0\n";
+        let config = parse_reader(Cursor::new(text), Path::new("poe2.ini")).unwrap();
+        let slots = config.skill_keys().unwrap();
+        assert_eq!(slots[0], None);
+        assert_eq!(slots[1], Some(KeyBinding::new(4, KeyModifier::None)));
+        assert_eq!(slots[2], Some(KeyBinding::new(2, KeyModifier::None)));
+        assert_eq!(slots[3], Some(KeyBinding::new(81, KeyModifier::None)));
+        assert_eq!(slots[8], Some(KeyBinding::new(81, KeyModifier::Control)));
+        assert_eq!(slots[12], None);
     }
 
     #[test]

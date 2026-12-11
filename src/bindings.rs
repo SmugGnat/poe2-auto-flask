@@ -41,6 +41,24 @@ pub(crate) fn documents_path() -> io::Result<PathBuf> {
 }
 
 pub(crate) fn parse_binding(path: &Path, name: &str, value: &str) -> io::Result<KeyBinding> {
+    parse_key(path, name, value, KeyBinding::from_poe)
+}
+
+pub(crate) fn parse_skill_binding(path: &Path, name: &str, value: &str) -> io::Result<KeyBinding> {
+    let key = parse_key(path, name, value, KeyBinding::for_skill)?;
+    // Validate the base key separately from its configured modifier.
+    let base = KeyBinding::for_skill(key.vk, 0)?;
+    (crate::input::named_skill_key_code(&base.label().to_ascii_uppercase()) == Some(key.vk))
+        .then_some(key)
+        .ok_or_else(|| invalid(path, format!("{name} is not a supported skill key")))
+}
+
+fn parse_key(
+    path: &Path,
+    name: &str,
+    value: &str,
+    binding: impl FnOnce(u16, u8) -> io::Result<KeyBinding>,
+) -> io::Result<KeyBinding> {
     let mut parts = value.split_whitespace();
     let vk = parts
         .next()
@@ -59,7 +77,7 @@ pub(crate) fn parse_binding(path: &Path, name: &str, value: &str) -> io::Result<
             format!("{name} has unexpected data {value:?}"),
         ));
     }
-    KeyBinding::from_poe(vk, modifier).map_err(|error| {
+    binding(vk, modifier).map_err(|error| {
         invalid(
             path,
             format!("{name} binding {value:?} is unsupported: {error}"),

@@ -2,12 +2,13 @@
 use std::collections::{BTreeMap, HashMap};
 use std::io;
 
-use super::flasks::FLASK_SLOT_COUNT;
-use super::offsets::*;
-use super::{invalid, plausible_ptr, read_player_id, Probe};
 use crate::entity::resolve_component;
 use crate::process::Process;
 use crate::rules::FORTIFICATION_BUFF;
+
+use super::flasks::FLASK_SLOT_COUNT;
+use super::offsets::*;
+use super::{invalid, plausible_ptr, read_player_id, Probe};
 
 const MAX_EFFECTS: usize = 512;
 const MAX_DEFINITIONS: usize = 2048;
