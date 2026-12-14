@@ -200,6 +200,16 @@ fn listener_leases_share_one_thread_and_last_drop_stops_it() {
     let first = InputCapture::new(pid, vec![KeyBinding::parse_input("Q").unwrap()]).unwrap();
     let second = InputCapture::new(pid, vec![KeyBinding::parse_input("Mouse 5").unwrap()]).unwrap();
     assert!(Arc::ptr_eq(&first.service, &second.service));
+    // A queued configuration must survive contention with an observer. Holding
+    // this guard gives the message thread time to encounter that contention.
+    {
+        let mut registry = second.service.registry.lock().unwrap();
+        for watch in registry.watches.values_mut() {
+            watch.ready = false;
+        }
+        second.service.thread.configure();
+        std::thread::sleep(Duration::from_millis(100));
+    }
     let deadline = Instant::now() + Duration::from_secs(2);
     loop {
         let ready = {

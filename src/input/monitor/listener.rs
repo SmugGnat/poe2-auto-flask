@@ -46,7 +46,12 @@ impl Listener {
             .spawn(move || unsafe {
                 let mut msg = MSG::default();
                 PeekMessageW(&mut msg, null_mut(), 0, 0, PM_NOREMOVE);
-                CONTEXT.with(|slot| *slot.borrow_mut() = Some(Context { registry, lost }));
+                CONTEXT.with(|slot| {
+                    *slot.borrow_mut() = Some(Context {
+                        registry: Arc::clone(&registry),
+                        lost,
+                    })
+                });
                 let foreground = SetWinEventHook(
                     EVENT_SYSTEM_FOREGROUND,
                     EVENT_SYSTEM_FOREGROUND,
@@ -65,7 +70,10 @@ impl Listener {
                 let mut mouse = null_mut();
                 while GetMessageW(&mut msg, null_mut(), 0, 0) > 0 {
                     if msg.message == CONFIGURE {
-                        let demand = with_registry(|registry| {
+                        // Configuration is not an input callback. Wait for a brief
+                        // observer lock rather than dropping the only request.
+                        let demand = {
+                            let Ok(registry) = registry.lock() else { break };
                             let mut keyboard = false;
                             let mut mouse = false;
                             for watch in registry.watches.values() {
@@ -79,11 +87,13 @@ impl Listener {
                                 }
                             }
                             (keyboard, mouse)
-                        })
-                        .unwrap_or_default();
+                        };
                         configure_hook(&mut keyboard, demand.0, WH_KEYBOARD_LL, Some(key_event));
                         configure_hook(&mut mouse, demand.1, WH_MOUSE_LL, Some(mouse_event));
-                        with_registry(|registry| {
+                        {
+                            let Ok(mut registry) = registry.lock() else {
+                                break;
+                            };
                             for watch in registry.watches.values_mut() {
                                 watch.ready = watch.states.keys().all(|key| {
                                     let available = if mouse_flags(key.vk).is_some() {
@@ -96,7 +106,7 @@ impl Listener {
                                             || !keyboard.is_null())
                                 });
                             }
-                        });
+                        }
                         if (demand.0 && keyboard.is_null()) || (demand.1 && mouse.is_null()) {
                             break;
                         }
