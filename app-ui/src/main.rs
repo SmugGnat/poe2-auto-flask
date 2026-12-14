@@ -351,6 +351,8 @@ struct Editor {
     rule_preview: rules_ui::Preview,
     #[cfg(any(windows, test))]
     backend_status: Option<BackendStatus>,
+    #[cfg(any(windows, test))]
+    presentation_failure: Option<poe2_auto_flask::runtime::ReadFailure>,
     store: ProfileStore,
     game: Game,
     profiles: Vec<ProfileInfo>,
@@ -382,6 +384,8 @@ impl Editor {
             rule_preview: rules_ui::Preview::default(),
             #[cfg(any(windows, test))]
             backend_status: None,
+            #[cfg(any(windows, test))]
+            presentation_failure: None,
             store,
             game,
             profiles,
@@ -462,12 +466,81 @@ impl Editor {
         } else {
             ""
         };
+        let automation_failure = state.read_failure.as_ref();
+        let display_failure = self.presentation_failure.as_ref().filter(|_| connected);
+        let failure_detail = |failure: &poe2_auto_flask::runtime::ReadFailure| {
+            let mut detail = format!("{}\n{}", failure.stage, failure.reason);
+            if let Some(first) = &failure.first_reason {
+                detail.push_str(&format!("\nInitial failure: {first}"));
+            }
+            detail
+        };
+        if let Some(failure) = automation_failure {
+            connection_detail.push_str(&format!(
+                "\nGame data unavailable\n{}",
+                failure_detail(failure)
+            ));
+        }
+        if let Some(failure) = display_failure {
+            connection_detail.push_str(&format!(
+                "\nLive display unavailable\n{}",
+                failure_detail(failure)
+            ));
+        }
+        let warning = automation_failure
+            .filter(|failure| failure.persistent)
+            .map(|failure| {
+                (
+                    if state.enabled {
+                        "Automation paused"
+                    } else {
+                        "Game data unavailable"
+                    },
+                    failure,
+                )
+            })
+            .or_else(|| {
+                display_failure
+                    .filter(|failure| failure.persistent)
+                    .map(|failure| ("Live display unavailable", failure))
+            });
+        let warning = warning.filter(|_| error_label.is_empty());
+        if warning.is_none() && ui.get_backend_warning() {
+            let tooltip = ui.global::<StatusTooltipState>();
+            if tooltip.get_text() == ui.get_backend_warning_detail() {
+                tooltip.set_visible(false);
+            }
+        }
+        ui.set_backend_warning(warning.is_some());
+        ui.set_backend_warning_title(warning.map_or("", |(title, _)| title).into());
+        ui.set_backend_warning_reason(
+            warning
+                .map_or_else(String::new, |(_, failure)| {
+                    failure.reason.replace(['\r', '\n'], " ")
+                })
+                .into(),
+        );
+        ui.set_backend_warning_detail(status_tooltip(
+            &warning.map_or_else(String::new, |(title, failure)| {
+                format!("{title}\n{}", failure_detail(failure))
+            }),
+        ));
         ui.set_backend_error(error_label.into());
         ui.set_backend_detail(status_tooltip(&connection_detail));
         let automation_detail = if state.connection == Connection::Failed {
             "Automation disabled\nThe helper is stopped.".to_owned()
         } else if state.connection != Connection::Connected {
             format!("Automation disabled\n{connection_detail}")
+        } else if let Some(failure) = automation_failure {
+            format!(
+                "Automation {}\n{reason}\n{}",
+                if state.enabled {
+                    "enabled · paused"
+                } else {
+                    "disabled"
+                },
+                failure_detail(failure)
+            )
         } else if state.enabled && (state.reason.starts_with("PAUSED") || waiting) {
             format!("Automation enabled\n{reason}")
         } else {

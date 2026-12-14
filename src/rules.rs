@@ -556,6 +556,8 @@ pub struct Condition {
     pub input: Option<InputCondition>,
     #[serde(skip_serializing_if = "EnemyBuffFilter::is_default")]
     pub enemy_buff: EnemyBuffFilter,
+    #[serde(skip_serializing_if = "DistanceFilter::is_default")]
+    pub distance: DistanceFilter,
 }
 
 impl Default for Condition {
@@ -571,7 +573,51 @@ impl Default for Condition {
             rarity: 0,
             input: None,
             enemy_buff: EnemyBuffFilter::default(),
+            distance: DistanceFilter::default(),
         }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct DistanceFilter {
+    pub enabled: bool,
+    pub evaluator: Evaluator,
+}
+
+impl Default for DistanceFilter {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            evaluator: Evaluator::AtMost,
+        }
+    }
+}
+
+impl DistanceFilter {
+    pub fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+
+    /// Compare squared grid distances to avoid rounding or a square root per entity.
+    /// A failed position must remain unavailable, never an apparent count of zero.
+    pub fn count(&self, squared: &[f32], radius: u16) -> Option<usize> {
+        if !self.enabled {
+            return Some(squared.len());
+        }
+        if squared
+            .iter()
+            .any(|distance| !distance.is_finite() || *distance < 0.0)
+        {
+            return None;
+        }
+        let threshold = f64::from(radius).powi(2);
+        Some(
+            squared
+                .iter()
+                .filter(|&&distance| self.evaluator.test(f64::from(distance), threshold))
+                .count(),
+        )
     }
 }
 
@@ -599,6 +645,17 @@ impl Condition {
         }
     }
     fn validate(&self) -> Result<(), (RuleField, String)> {
+        if self.distance.enabled {
+            if self.field != Field::OwnedEntityCount {
+                return Err((
+                    RuleField::Radius,
+                    "Distance filters require an Owned Entity Count".into(),
+                ));
+            }
+            if self.radius > 150 {
+                return Err((RuleField::Radius, "Use a distance from 0 to 150".into()));
+            }
+        }
         if self.enemy_buff.enabled {
             if self.field != Field::NearbyEnemies {
                 return Err((

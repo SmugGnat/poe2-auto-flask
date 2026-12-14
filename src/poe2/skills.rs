@@ -161,7 +161,7 @@ impl Skills {
             .collect()
     }
 
-    pub(super) fn deployment_sources(&self, name: &str) -> io::Result<BTreeSet<u32>> {
+    pub(crate) fn deployment_sources(&self, name: &str) -> io::Result<BTreeSet<u32>> {
         let matching: Vec<_> = self
             .entries
             .iter()

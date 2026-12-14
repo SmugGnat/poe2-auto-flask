@@ -39,7 +39,7 @@ pub(super) fn bone_offering_active(
     effects: &mut BoneOfferingEffects,
 ) -> io::Result<bool> {
     let mut remaining = MAX_EFFECTS;
-    visit_living(process, probe, None, |entity| {
+    visit_living(process, probe, None, true, |entity| {
         let buffs = living_buffs(process, entity)?;
         effects.contains(process, buffs, &mut remaining)
     })
@@ -68,7 +68,7 @@ pub(super) fn sample_owned(
     let mut data = OwnedEntities::default();
     let mut remaining = MAX_EFFECTS;
     let mut definitions = HashMap::new();
-    visit_living(process, probe, sources, |entity| {
+    visit_living(process, probe, sources, true, |entity| {
         data.count += 1;
         if !matches!(buffs, OwnedBuffRead::Skip) {
             let mut entity_names = BTreeSet::new();
@@ -94,6 +94,26 @@ pub(super) fn sample_owned(
         data.buffs = data.buff_counts.keys().cloned().collect();
     }
     Ok(data)
+}
+
+/// Positions are read only for distance-filtered conditions.
+pub(super) fn owned_distances(
+    process: &Process,
+    probe: &Probe,
+    sources: Option<&[u16]>,
+) -> io::Result<Vec<f32>> {
+    let mut distances = Vec::new();
+    let mut center = None;
+    visit_living(process, probe, sources, false, |entity| {
+        if center.is_none() {
+            center = Some(super::nearby::grid_position(process, probe.local_player)?);
+        }
+        let [px, py] = center.expect("initialized player position");
+        let [x, y] = super::nearby::grid_position(process, entity)?;
+        distances.push((x - px).powi(2) + (y - py).powi(2));
+        Ok(false)
+    })?;
+    Ok(distances)
 }
 
 pub(super) fn deployment_counts(
@@ -159,6 +179,7 @@ fn visit_living(
     process: &Process,
     probe: &Probe,
     sources: Option<&[u16]>,
+    require_present: bool,
     mut visit: impl FnMut(usize) -> io::Result<bool>,
 ) -> io::Result<bool> {
     let list = DeploymentList::read(process, probe)?;
@@ -175,7 +196,7 @@ fn visit_living(
             continue;
         }
         let Some(entity) = find_entity(process, head, root, id)? else {
-            if sources.is_some() {
+            if require_present && sources.is_some() {
                 return Err(invalid(
                     "PoE1 matching deployment is outside the awake entity list",
                 ));

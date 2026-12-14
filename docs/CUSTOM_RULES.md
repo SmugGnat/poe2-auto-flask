@@ -119,7 +119,7 @@ not substitute a tap if channel detection is unavailable.
 | Nearby Corpses | Count of targetable corpse candidates within 1–150 grid units. |
 | Skill | Presence checks whether the character has the skill. **Cooldown Uses** in PoE2 and **Uses Remaining** in PoE1 read the available cooldown uses. PoE2 lists shared weapon-set skills once and reads their current set’s count. PoE2 **Cooldown Uses** lists skills with multiple player cooldown uses. For commands, **Readiness** and **Cast Skill** check the linked entity’s cooldown and the game’s unusable status for the assigned hotbar slot. PoE2 **Combo** compares the selected skill’s current points. **Ammo** compares its magazine count, including zero when empty. **Glory** compares the selected skill’s current whole Glory points. |
 | Area | Compare the named area or internal ID, or choose Combat Area, Hideout or Town. |
-| Owned Entity | Count owned deployments or check whether any has a named buff. Choose a **Source Skill** to scope the condition, or leave **Any Owned Entity** selected to check all living, awake deployments. For Bone Offering, choose Buff and enter `offering_defensive`. |
+| Owned Entity | Count owned deployments or check whether any has a named buff. Choose a **Source Skill** to scope the condition, or leave **Any Owned Entity** selected to check all living, awake deployments. Count offers an optional **Distance** filter with a comparison and a distance from 0–150 grid units. For Bone Offering, choose Buff and enter `offering_defensive`. |
 | Exerted Attacks | PoE1 only. Check how many attacks remain for a selected warcry. An exertion record with an unresolved source makes the condition unavailable. |
 
 ### Input Conditions
@@ -257,6 +257,13 @@ to a source, the condition is unavailable. Dry Run shows the resolved source
 and the observed counts by deployment type and source for comparison with the
 game's counters. For an owned-entity buff condition, Reader Details also shows
 how many living, awake entities in the selected scope have the effect.
+
+For totem upkeep, choose **Owned Entity → Count < 3**, select the summoning
+skill, and enable **Distance ≤ 75**. This counts only matching living, awake
+summons within 75 grid units, so distant summons do not prevent replacements.
+The distance comparison applies to each entity before counting. Turning
+Distance off restores the unrestricted count and remembers the comparison
+and distance for later. Unreadable positions make the condition unavailable.
 
 ## Skill Names and Colors
 

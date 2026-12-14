@@ -206,7 +206,7 @@ impl Policy {
             TickOutcome::RefreshFailed(error.to_string())
         } else {
             // Preserve PoE2's historical tolerance of transient read errors.
-            TickOutcome::Unchanged
+            TickOutcome::ReadFailed(error.to_string())
         }
     }
 }
@@ -386,9 +386,9 @@ impl GameAutomationPolicy for Policy {
                     self.custom_rules.reset_conditions();
                     return Ok(TickOutcome::Status("PAUSED (chat)"));
                 }
-                Err(_) => {
+                Err(error) => {
                     self.custom_rules.reset_conditions();
-                    return Ok(TickOutcome::Status("PAUSED (PoE2 chat state unavailable)"));
+                    return Ok(TickOutcome::ReadFailed(format!("PoE2 chat state: {error}")));
                 }
             }
             if self.custom_rules.needs_movement() {

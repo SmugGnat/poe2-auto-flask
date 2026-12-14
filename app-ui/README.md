@@ -120,6 +120,12 @@ live classification so it can be turned off. Changing the selected skill or
 action type clears Hold. See the custom rules guide for channel conditions,
 exclusive scheduling, release gates and the 30-second limit.
 
+Owned Entity Count exposes an optional **Distance** toggle, comparison and
+grid-distance field. Off preserves the existing count without position reads.
+On counts only matching living, awake deployments that pass the distance
+comparison, scoped to the selected Source Skill when provided. Each game
+retains its own entity and position readers; missing positions remain unavailable.
+
 The editor owns a process-scoped input-preview lease for the selected draft.
 It can retain gameplay input while the game covers the open editor, with no
 Slint updates. Leaving the editor, minimizing or closing releases this lease.
@@ -144,6 +150,14 @@ automation indicators, optional character name, Life/Mana/Shield and area.
   tooltip owns temporary focus/area pause reasons and shortcut information.
 - Successful settings acknowledgements remain internal; errors are displayed
   when action is needed.
+- Failed automation/state reads retain their detailed reason in the status
+  tooltips immediately. After two seconds, a compact amber warning identifies
+  **Automation paused** or **Game data unavailable**. Reconnect reports retain
+  the initial failure so a generic retry cannot hide the original cause.
+- Independent presentation failures use **Live display unavailable** and never
+  report that automation stopped. Recovery clears the warning. The automation
+  dot continues to show the enabled/disabled setting, including while paused.
+  Focusing the UI preserves unresolved backend failures for inspection.
 - Vitals use unreserved maxima and comma grouping, such as `4,364/4,364`.
   Verified absent PoE1 Shield displays `0/0`; unavailable data uses a dash.
 - Character names are shown for either game when the current player can be verified.

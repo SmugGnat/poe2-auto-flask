@@ -667,6 +667,12 @@ fn condition_label(ui: &AppWindow, game: Game, condition: &Condition) -> String 
     };
     let range = if condition.field.is_nearby() {
         format!(" · Within {}", condition.radius)
+    } else if condition.field == Field::OwnedEntityCount && condition.distance.enabled {
+        let index = Evaluator::ALL
+            .iter()
+            .position(|operator| *operator == condition.distance.evaluator)
+            .unwrap_or(5);
+        format!(" · Distance {} {}", OPERATORS[index], condition.radius)
     } else {
         String::new()
     };
@@ -860,6 +866,12 @@ fn render(editor: &Editor, ui: &AppWindow) {
             panel.selected_label = label.as_ref().into();
             panel.selected_gem = gem;
             panel.is_owned_entity = field.is_owned_entity();
+            panel.is_owned_count = field == Field::OwnedEntityCount;
+            panel.distance_enabled = condition.distance.enabled;
+            panel.distance_operator = Evaluator::ALL
+                .iter()
+                .position(|operator| *operator == condition.distance.evaluator)
+                .unwrap_or(5) as i32;
             panel.buff_stacks = field == Field::BuffStacks;
             panel.is_exerted = field == Field::ExertedAttacks;
             panel.uses_remaining = field == Field::SkillUsesRemaining;
@@ -884,11 +896,13 @@ fn render(editor: &Editor, ui: &AppWindow) {
             panel.suffix = suffix(field).into();
             ui.set_rule_value(number(condition.value));
             ui.set_rule_target_id(id.into());
-            ui.set_rule_radius(if condition.radius == 0 {
-                "".into()
-            } else {
-                condition.radius.to_string().into()
-            });
+            ui.set_rule_radius(
+                if (condition.radius == 0 && field.is_nearby()) || condition.radius == u16::MAX {
+                    "".into()
+                } else {
+                    condition.radius.to_string().into()
+                },
+            );
         }
     }
     ui.set_rule_panel(panel);
@@ -1255,7 +1269,13 @@ pub(super) fn bind(ui: &AppWindow, editor: &Rc<RefCell<Editor>>) {
                         redraw = true;
                     }
                     "entity-skill" | "source-skill" => return,
-                    _ => condition.radius = value.parse().unwrap_or(0),
+                    _ => {
+                        condition.radius = if condition.field == Field::OwnedEntityCount {
+                            value.parse().unwrap_or(u16::MAX)
+                        } else {
+                            value.parse().unwrap_or(0)
+                        }
+                    }
                 }
             }
             _ => return,
@@ -1519,6 +1539,15 @@ pub(super) fn bind(ui: &AppWindow, editor: &Rc<RefCell<Editor>>) {
                     }
                     "enemy-buff-state" if condition.field == Field::NearbyEnemies && index <= 1 => {
                         condition.enemy_buff.present = index == 0
+                    }
+                    "distance-enabled" if condition.field == Field::OwnedEntityCount => {
+                        condition.distance.enabled = index != 0
+                    }
+                    "distance-operator" if condition.field == Field::OwnedEntityCount => {
+                        let Some(operator) = Evaluator::ALL.get(index) else {
+                            return;
+                        };
+                        condition.distance.evaluator = *operator;
                     }
                     "rarity" if index <= 3 => condition.rarity = index as u8,
                     "area-type" => {

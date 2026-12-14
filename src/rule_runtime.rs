@@ -739,6 +739,7 @@ pub(crate) struct Observation<'a> {
     nearby_error: Option<String>,
     enemy_buffs: BTreeMap<(u16, u8), Result<EnemyBuffs, String>>,
     owned_count: Option<Option<usize>>,
+    owned_distances: BTreeMap<String, Result<Vec<f32>, String>>,
     entity_buff_read: OwnedBuffRead,
     owned_buffs: Option<Option<OwnedReading>>,
     deployment_skills: Option<Option<Vec<DeploymentSkill>>>,
@@ -793,6 +794,7 @@ impl<'a> Observation<'a> {
             nearby_error: None,
             enemy_buffs: BTreeMap::new(),
             owned_count: None,
+            owned_distances: BTreeMap::new(),
             entity_buff_read: OwnedBuffRead::Names,
             owned_buffs: None,
             deployment_skills: None,
@@ -950,6 +952,63 @@ impl<'a> Observation<'a> {
             .ok()
             .map(Into::into),
         }
+    }
+
+    fn owned_distance_count(&mut self, condition: &Condition) -> Option<f64> {
+        let key = condition.entity_skill.to_ascii_lowercase();
+        if !self.owned_distances.contains_key(&key) {
+            let source = &condition.entity_skill;
+            let reading = (|| -> io::Result<Vec<f32>> {
+                match self.game {
+                    Game::Poe1 => {
+                        let sources = if source.is_empty() {
+                            None
+                        } else {
+                            Some(
+                                deployment_sources(
+                                    self.deployment_skills().ok_or_else(|| {
+                                        io::Error::other("PoE1 source skills unavailable")
+                                    })?,
+                                    source,
+                                )
+                                .ok_or_else(|| {
+                                    io::Error::other("PoE1 owned source skill unavailable")
+                                })?,
+                            )
+                        };
+                        self.session
+                            .poe1_owned_distances(self.process, sources.as_deref())
+                    }
+                    Game::Poe2 => {
+                        let sources = if source.is_empty() {
+                            None
+                        } else {
+                            Some(
+                                self.poe2_skills()
+                                    .ok_or_else(|| {
+                                        io::Error::other("PoE2 source skills unavailable")
+                                    })?
+                                    .deployment_sources(source)?,
+                            )
+                        };
+                        poe2::entities::owned_distances(
+                            self.process,
+                            self.session.poe2_probe()?,
+                            sources.as_ref(),
+                        )
+                    }
+                }
+            })();
+            self.owned_distances
+                .insert(key.clone(), reading.map_err(|error| error.to_string()));
+        }
+        condition
+            .distance
+            .count(
+                self.owned_distances.get(&key)?.as_ref().ok()?,
+                condition.radius,
+            )
+            .map(|count| count as f64)
     }
 
     fn owned_buffs(&mut self) -> Option<&OwnedReading> {
@@ -1238,6 +1297,9 @@ impl<'a> Observation<'a> {
                     || self.area.id.eq_ignore_ascii_case(&condition.id),
             ),
             Field::AreaType => boolean(self.area.kind() == condition.id),
+            Field::OwnedEntityCount if condition.distance.enabled => {
+                self.owned_distance_count(condition)
+            }
             Field::OwnedEntityCount
                 if self.game == Game::Poe2 && !condition.entity_skill.is_empty() =>
             {
@@ -1961,6 +2023,18 @@ pub(crate) fn inspect_with_input(
                 if let Err(error) = reading {
                     sections.push(format!(
                         "Enemy Buffs · Within {radius} · Rarity {rarity}+ · {error}"
+                    ));
+                }
+            }
+            for (source, reading) in &sample.owned_distances {
+                if let Err(error) = reading {
+                    sections.push(format!(
+                        "Owned Entity Distance · {} · {error}",
+                        if source.is_empty() {
+                            "Any Owned Entity"
+                        } else {
+                            source
+                        }
                     ));
                 }
             }

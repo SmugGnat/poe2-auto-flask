@@ -629,6 +629,13 @@ fn classify_nearby(life: i32, rarity: Option<Rarity>, squared: f32) -> Option<Ne
     }
 }
 
+pub(super) fn grid_position(process: &Process, entity: usize) -> io::Result<[f32; 2]> {
+    let render = resolve_component(process, entity, "Render")
+        .ok_or_else(|| invalid("PoE1 entity Render unavailable"))?;
+    let (x, y) = read_xy(process, render)?;
+    Ok([x / WORLD_TO_GRID, y / WORLD_TO_GRID])
+}
+
 fn read_xy(process: &Process, render: usize) -> io::Result<(f32, f32)> {
     let values = process.read_bytes(render + RENDER_POSITION, 8)?;
     let x = f32::from_le_bytes(values[0..4].try_into().expect("x"));

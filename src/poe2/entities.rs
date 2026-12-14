@@ -212,6 +212,40 @@ fn owned_from_sources(
     })
 }
 
+pub(crate) fn owned_distances(
+    process: &Process,
+    probe: &Probe,
+    sources: Option<&BTreeSet<u32>>,
+) -> io::Result<Vec<f32>> {
+    with_player(process, probe, || {
+        let deployments = skills::deployments(process, probe)?;
+        let ids = scoped_ids(&deployments, sources);
+        let mut distances = Vec::new();
+        let mut center = None;
+        for entity in live_deployments(process, probe, &ids)? {
+            let id = entity_id(process, entity)?;
+            if !ids.contains(&id) {
+                return Err(invalid("PoE2 owned entity changed before position read"));
+            }
+            if center.is_none() {
+                center = Some(position(process, probe.local_player)?);
+            }
+            let [px, py] = center.expect("initialized player position");
+            let [x, y] = position(process, entity)?;
+            if !valid_entity(process, id, entity)? {
+                return Err(invalid("PoE2 owned entity changed during position read"));
+            }
+            distances.push((x - px).powi(2) + (y - py).powi(2));
+        }
+        if skills::deployments(process, probe)? != deployments {
+            return Err(invalid(
+                "PoE2 deployed entities changed during distance read",
+            ));
+        }
+        Ok(distances)
+    })
+}
+
 fn awake_map(
     process: &Process,
     probe: &Probe,

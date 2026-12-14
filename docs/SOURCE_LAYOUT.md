@@ -23,7 +23,7 @@ binary. The AppImage bundles that same Windows application.
 | Files | Responsibility |
 | --- | --- |
 | `backend.rs`, `launch.rs`, `game.rs` | Startup, CLI options, explicit/Steam game identity and attach/reconnect |
-| `runtime.rs` | Bounded status/command channels and authoritative connection/automation snapshots |
+| `runtime.rs`, `runtime/failure.rs` | Bounded status/command channels, authoritative snapshots and owned read-failure reports |
 | `engine.rs`, `action.rs` | Single 100 ms automation lifecycle and validated input dispatch |
 | `session.rs`, `game_state.rs`, `area.rs` | Adapter dispatch, per-tick common vitals/snapshots and area contract |
 | `config.rs`, `profiles.rs`, `file_watch.rs` | Configuration validation, global/profile persistence and file-change checks |

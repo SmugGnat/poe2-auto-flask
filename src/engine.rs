@@ -27,9 +27,8 @@ pub enum TickOutcome {
     Status(&'static str),
     /// A read failed; invalidate and reconnect while retaining its reason.
     RefreshFailed(String),
-    /// Keep the last status when a game intentionally tolerates transient
-    /// read failures (PoE2's existing three-sample policy).
-    Unchanged,
+    /// This tick sent no input, but the policy has not requested reconnection.
+    ReadFailed(String),
 }
 
 pub trait GameAutomationPolicy {
@@ -160,6 +159,7 @@ pub fn run<P: GameAutomationPolicy>(
                 }
                 needs_refresh = false;
                 failures.clear();
+                control.clear_read_failure();
                 if toggle_changed {
                     show(&mut status, "DISABLED (automation key changed)");
                     print_toggle_key(toggle);
@@ -207,6 +207,7 @@ pub fn run<P: GameAutomationPolicy>(
         if !latch.armed {
             control_pause = ControlPause::default();
             failures.clear();
+            control.clear_read_failure();
             policy.on_inactive();
             nap(started, control, latch.armed, focused, status);
             continue;
@@ -249,6 +250,7 @@ pub fn run<P: GameAutomationPolicy>(
                     policy.after_refresh();
                 }
                 Err(error) => {
+                    control.report_read_failure("Reconnecting", &error.to_string(), started);
                     failures.warn("Reconnect", &error.to_string());
                     if !process.is_alive().unwrap_or(false) {
                         return Ok(());
@@ -267,16 +269,22 @@ pub fn run<P: GameAutomationPolicy>(
         match outcome {
             TickOutcome::Status(next) => {
                 failures.clear();
+                control.clear_read_failure();
                 show(&mut status, next);
             }
             TickOutcome::RefreshFailed(reason) => {
                 policy.on_inactive();
+                control.report_read_failure("Game data", &reason, started);
                 failures.warn("Live", &reason);
                 needs_refresh = true;
                 next_refresh = started + REFRESH_RETRY;
                 show(&mut status, policy.waiting_status());
             }
-            TickOutcome::Unchanged => {}
+            TickOutcome::ReadFailed(reason) => {
+                control.report_read_failure("Game data", &reason, started);
+                failures.warn("Live", &reason);
+                show(&mut status, policy.waiting_status());
+            }
         }
         nap(started, control, latch.armed, focused, status);
     }
@@ -303,6 +311,7 @@ fn nap(
     focused: bool,
     status: Option<&str>,
 ) {
+    control.advance_read_failure(started);
     control.automation(enabled, focused, status.unwrap_or("DISABLED"));
     if let Some(wait) = POLL.checked_sub(started.elapsed()) {
         control.wait(wait);
@@ -427,7 +436,7 @@ mod tests {
     #[test]
     fn policy_can_retry_without_clearing_state_or_request_refresh() {
         assert_ne!(
-            TickOutcome::Unchanged,
+            TickOutcome::ReadFailed("unavailable".to_owned()),
             TickOutcome::RefreshFailed("stale state".to_owned())
         );
         assert_eq!(

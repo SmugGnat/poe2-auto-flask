@@ -3,7 +3,7 @@ use std::collections::HashSet;
 use std::io;
 use std::sync::Arc;
 
-use crate::game_state::{LiveVitals, VitalPool};
+use crate::game_state::{LiveVitals, VitalPool, MAX_VITAL_TOTAL};
 use crate::process::{PeSection, Process};
 
 use super::memory::prioritized_offsets;
@@ -368,7 +368,7 @@ fn read_life_vitals(process: &Process, life_component: usize) -> io::Result<Live
     // can contain valid-looking numbers from another resource, especially
     // during a transition; never discover Mana by numeric plausibility.
     let health = read_vital(process, life_component, LIFE_HEALTH, "Life")?;
-    if !health.looks_valid() {
+    if health.total <= 0 {
         return Err(super::memory::invalid("PoE2 Life pool is unavailable"));
     }
     let mana = read_vital(process, life_component, LIFE_MANA, "Mana")?;
@@ -398,12 +398,25 @@ fn read_vital(
         ));
     }
     let pool = decode_vital(&bytes[VITAL_RESERVED_FLAT - VITAL_OWNER..]);
-    if !pool.looks_valid_or_zero() {
+    if !valid_resource(pool) {
         return Err(super::memory::invalid(format!(
             "PoE2 {label} pool failed sanity validation"
         )));
     }
     Ok(pool)
+}
+
+// PoE2 Overflow can exceed the ordinary maximum for Life, Mana and Shield.
+// Validate ownership and resource structure independently of its current level;
+// retain the real count and percentage, and keep the absolute sanity bound.
+fn valid_resource(pool: VitalPool) -> bool {
+    if !(VitalPool { current: 0, ..pool }).looks_valid_or_zero() {
+        return false;
+    }
+    if pool.total == 0 {
+        return pool.current == 0;
+    }
+    (-pool.total..=MAX_VITAL_TOTAL).contains(&pool.current)
 }
 
 fn decode_vital(bytes: &[u8]) -> VitalPool {

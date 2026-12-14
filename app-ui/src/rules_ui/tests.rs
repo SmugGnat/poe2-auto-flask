@@ -976,3 +976,89 @@ fn enemy_buff_editor_validates_saves_and_keeps_catalogs_separate_for_both_games(
         std::fs::remove_dir_all(path).unwrap();
     }
 }
+
+#[test]
+fn owned_distance_filter_round_trips_and_off_retains_the_operator_and_radius() {
+    use i_slint_backend_testing::ElementHandle;
+    use slint::platform::PointerEventButton;
+    use slint::Model;
+    let _slint = crate::tests::init_slint_test();
+    for game in [Game::Poe1, Game::Poe2] {
+        let path = std::env::temp_dir().join(format!(
+            "auto-flask-owned-distance-{}-{game:?}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&path);
+        let legacy = path.join("missing.toml");
+        let mut state = Editor::open(path.clone(), &legacy).unwrap();
+        state.store.select_game(game).unwrap();
+        state.game = game;
+        state.reload_selected().unwrap();
+        let ui = AppWindow::new().unwrap();
+        ui.window().set_size(slint::PhysicalSize::new(780, 850));
+        state.update_ui(&ui);
+        let editor = Rc::new(RefCell::new(state));
+        crate::bind_profile_editor(&ui, &editor);
+        ui.set_page(4);
+        ui.show().unwrap();
+        ui.invoke_rule_command("new-rule".into());
+        ui.invoke_rule_edit("name".into(), "Totem Upkeep".into());
+        ui.invoke_rule_select("action-type".into(), 2);
+        ui.invoke_rule_edit("key".into(), "Q".into());
+        let index = ui
+            .get_rule_panel()
+            .kinds
+            .iter()
+            .position(|kind| kind == "Owned Entity")
+            .unwrap();
+        ui.invoke_rule_select("field".into(), index as i32);
+        assert!(!ui.get_rule_panel().distance_enabled);
+        assert!(ui.get_rule_panel().is_owned_count);
+        ui.invoke_rule_select("evaluator".into(), 4);
+        ui.invoke_rule_edit("value".into(), "3".into());
+        ui.invoke_rule_edit(
+            "entity-skill".into(),
+            if game == Game::Poe2 {
+                "ArtilleryBallistaPlayer"
+            } else {
+                "ShockwaveTotem"
+            }
+            .into(),
+        );
+        ElementHandle::find_by_accessible_label(&ui, "Filter Owned Entity Distance")
+            .next()
+            .unwrap()
+            .mock_single_click(PointerEventButton::Left);
+        assert!(ui.get_rule_panel().distance_enabled);
+        assert_eq!(ui.get_rule_panel().distance_operator, 5);
+        ui.invoke_rule_edit("radius".into(), "75".into());
+        let original = editor.borrow().edit.config.custom_rules.rules[0].branches[0].groups[0]
+            .conditions[0]
+            .clone();
+        assert!(condition_label(&ui, game, &original).contains("Distance ≤ 75"));
+        ui.invoke_save_settings();
+        assert!(!ui.get_dirty_settings(), "{}", ui.get_displayed_error());
+        let mut loaded = Editor::open(path.clone(), &legacy).unwrap();
+        loaded.store.select_game(game).unwrap();
+        loaded.game = game;
+        loaded.reload_selected().unwrap();
+        assert_eq!(
+            loaded.edit.config.custom_rules.rules[0].branches[0].groups[0].conditions[0],
+            original
+        );
+        ui.invoke_rule_select("distance-operator".into(), 2);
+        ui.invoke_rule_select("distance-enabled".into(), 0);
+        assert_eq!(ui.get_rule_radius(), "75");
+        assert_eq!(ui.get_rule_panel().distance_operator, 2);
+        ui.invoke_rule_select("distance-enabled".into(), 1);
+        assert_eq!(ui.get_rule_panel().distance_operator, 2);
+        ui.invoke_rule_edit("radius".into(), "151".into());
+        assert_eq!(ui.get_rule_error_field(), "radius");
+        ui.invoke_rule_edit("radius".into(), "0".into());
+        assert!(ui.get_rule_error_message().is_empty());
+        ui.invoke_rule_select("mode".into(), 1);
+        assert!(!ui.get_rule_panel().is_owned_count);
+        ui.hide().unwrap();
+        std::fs::remove_dir_all(path).unwrap();
+    }
+}

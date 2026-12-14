@@ -1312,6 +1312,9 @@ export struct RulePanel {
     area-index: int,
     id-kind: int,
     is-owned-entity: bool,
+    is-owned-count: bool,
+    distance-enabled: bool,
+    distance-operator: int,
     buff-stacks: bool,
     is-exerted: bool,
     uses-remaining: bool,
@@ -1502,6 +1505,10 @@ export component AppWindow inherits Window {
     in property <styled-text> backend-detail: @markdown("Starting helper");
     in property <styled-text> backend-automation-detail: @markdown("Automation disabled");
     in property <string> backend-error;
+    in property <bool> backend-warning: false;
+    in property <string> backend-warning-title;
+    in property <string> backend-warning-reason;
+    in property <styled-text> backend-warning-detail;
     in property <string> live-life: "—";
     in property <string> live-mana: "—";
     in property <string> live-shield: "—";
@@ -1919,7 +1926,7 @@ export component AppWindow inherits Window {
                             root.game-index == 0 ? "Path of Exile" : "Path of Exile 2";
                         font-size: 12px;
                         color: root.backend-failed ? #fa9399 :
-                            root.backend-connected ? #70b48d : #8d8e94;
+                            root.backend-warning ? #e7bc83 : root.backend-connected ? #70b48d : #8d8e94;
                         vertical-alignment: center;
                         connection-hint := StatusHint { detail: root.backend-detail; }
                     }
@@ -1951,6 +1958,26 @@ export component AppWindow inherits Window {
                         font-size: 11px; color: #96989f;
                         overflow: elide;
                         StatusHint { detail: root.live-area-detail; }
+                    }
+                }
+                if root.backend-warning: VerticalLayout {
+                    spacing: 3px;
+                    padding-bottom: 6px;
+                    Text {
+                        text: root.backend-warning-title;
+                        font-size: 11px;
+                        color: #e7bc83;
+                        overflow: elide;
+                        StatusHint { detail: root.backend-warning-detail; }
+                    }
+                    Text {
+                        text: root.backend-warning-reason;
+                        font-size: 10px;
+                        color: #a9aab2;
+                        wrap: word-wrap;
+                        max-lines: 2;
+                        overflow: elide;
+                        StatusHint { detail: root.backend-warning-detail; }
                     }
                 }
                 if root.backend-error != "": Text {
@@ -2526,6 +2553,37 @@ if root.editing-rule: VerticalBox {
                                 refresh-entries => { root.rule-command(root.rule-panel.is-owned-entity ? "entity-skills" : "buff-skills"); }
                                 chosen(value) => { root.rule-edit(root.rule-panel.is-owned-entity ? "entity-skill" : "source-skill", value); }
                             }
+                        }
+                        if root.rule-panel.is-owned-count: HorizontalLayout {
+                            spacing: 8px;
+                            cross-axis-alignment: center;
+                            SwitchControl {
+                                checked: root.rule-panel.distance-enabled;
+                                accessibility-name: "Filter Owned Entity Distance";
+                                toggled => { root.rule-select("distance-enabled", self.checked ? 1 : 0); }
+                            }
+                            Text { text: "Distance"; color: #a9aab2; font-size: 12px; }
+                            if root.rule-panel.distance-enabled: SelectField {
+                                width: 46px;
+                                min-popup-width: 80px;
+                                viewport-height: root.height;
+                                viewport-width: root.width;
+                                entries: ["=", "≠", ">", "≥", "<", "≤"];
+                                entry-hints: ["Equal to", "Not equal to", "Greater than", "Greater than or equal to", "Less than", "Less than or equal to"];
+                                current-index: root.rule-panel.distance-operator;
+                                accessibility-name: "Owned Entity Distance Operator";
+                                selected(value) => { root.rule-select("distance-operator", value); }
+                            }
+                            if root.rule-panel.distance-enabled: FieldInput {
+                                width: 70px;
+                                numeric: true;
+                                text <=> root.rule-radius;
+                                accessibility-name: "Owned Entity Distance";
+                                invalid: root.rule-error-field == "radius";
+                                text-edited(value) => { root.rule-edit("radius", value); }
+                            }
+                            if root.rule-panel.distance-enabled: Text { text: "grid units"; color: #a9aab2; font-size: 12px; }
+                            Rectangle { horizontal-stretch: 1; }
                         }
                         if root.rule-panel.is-nearby: HorizontalLayout {
                             spacing: 6px;

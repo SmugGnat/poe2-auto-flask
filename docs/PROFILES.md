@@ -95,6 +95,24 @@ Nearby Enemies conditions may include an `enemy_buff` table with `enabled`,
 `id` and `present` fields. It defaults off for existing profiles. Disabling the
 filter retains its chosen ID and Present/Absent selection.
 
+Owned Entity Count conditions may include a `distance` table with `enabled`
+and `evaluator` fields. The existing condition `radius` is its distance in grid
+units (0–150). The filter defaults off; enabling it defaults to `at_most`.
+Disabling it retains the operator and distance, while counting without a
+distance restriction. For example, Count < 3 within 75 units uses:
+
+```toml
+field = "owned_entity_count"
+evaluator = "less"
+value = 3
+radius = 75
+entity_skill = "ArtilleryBallistaPlayer"
+
+[distance]
+enabled = true
+evaluator = "at_most"
+```
+
 The optional `custom_rules` section stores the master switch, rules, branches
 and condition groups for each profile. Older profiles default to an empty,
 disabled rule list. See [Custom rules](CUSTOM_RULES.md).

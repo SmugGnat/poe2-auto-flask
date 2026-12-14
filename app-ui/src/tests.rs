@@ -2104,3 +2104,88 @@ fn all_utility_types_have_setter_and_getter() {
         assert!(!c.enabled(kind), "{kind:?}");
     }
 }
+
+#[test]
+fn sidebar_reports_generic_read_failures_and_keeps_display_failures_separate() {
+    use poe2_auto_flask::runtime::{BackendStatus, Connection, FailureTracker, READ_FAILURE_DELAY};
+    let _slint = init_slint_test();
+    let path = env::temp_dir().join(format!("auto-flask-read-warnings-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&path);
+    let mut editor = Editor::open(path.clone(), &path.join("missing.toml")).unwrap();
+    let ui = AppWindow::new().unwrap();
+    editor.update_ui(&ui);
+    ui.show().unwrap();
+    let mut status = BackendStatus {
+        connection: Connection::Connected,
+        game: Some(Game::Poe1),
+        enabled: true,
+        focused: true,
+        reason: "WAITING FOR GAME STATE".into(),
+        ..Default::default()
+    };
+    let now = std::time::Instant::now();
+    for detail in [
+        "Buff definitions unavailable",
+        "Skill state unavailable",
+        "Enemy tree changed",
+    ] {
+        let mut tracker = FailureTracker::default();
+        status.read_failure = Some(tracker.record("Game data", detail, now));
+        editor.backend_status = Some(status.clone());
+        editor.update_backend_state(&ui);
+        assert!(
+            !ui.get_backend_warning(),
+            "no flashing warning for a short transition"
+        );
+        assert_eq!(
+            ui.get_backend_automation_detail(),
+            status_tooltip(&format!(
+                "Automation enabled · paused\nWAITING FOR GAME STATE\nGame data\n{detail}"
+            ))
+        );
+        status.read_failure = Some(tracker.record("Game data", detail, now + READ_FAILURE_DELAY));
+        editor.backend_status = Some(status.clone());
+        editor.update_backend_state(&ui);
+        assert!(ui.get_backend_warning());
+        assert_eq!(ui.get_backend_warning_title(), "Automation paused");
+        assert_eq!(ui.get_backend_warning_reason(), detail);
+        assert!(
+            ui.get_backend_enabled(),
+            "pause does not change the armed toggle"
+        );
+    }
+    status.read_failure = None;
+    status.reason = "ENABLED".into();
+    editor.backend_status = Some(status.clone());
+    editor.update_backend_state(&ui);
+    let normal_automation_tooltip = ui.get_backend_automation_detail();
+    let mut tracker = FailureTracker::default();
+    tracker.record("Live display", "Life read failed", now);
+    editor.presentation_failure =
+        Some(tracker.record("Live display", "Life read failed", now + READ_FAILURE_DELAY));
+    editor.update_backend_state(&ui);
+    assert_eq!(ui.get_backend_warning_title(), "Live display unavailable");
+    assert_eq!(
+        ui.get_backend_automation_detail(),
+        normal_automation_tooltip,
+        "display failures cannot claim automation paused"
+    );
+    assert!(ui.get_backend_enabled());
+    ui.global::<StatusTooltipState>()
+        .set_text(ui.get_backend_warning_detail());
+    ui.global::<StatusTooltipState>().set_visible(true);
+    editor.presentation_failure = None;
+    editor.update_backend_state(&ui);
+    assert!(
+        !ui.global::<StatusTooltipState>().get_visible(),
+        "recovery dismisses the removed warning's tooltip"
+    );
+    assert!(!ui.get_backend_warning());
+    assert!(ui.get_backend_warning_reason().is_empty());
+    assert_eq!(
+        ui.get_backend_detail(),
+        status_tooltip("Connected to Path of Exile")
+    );
+    ui.hide().unwrap();
+    fs::remove_dir_all(path).unwrap();
+}

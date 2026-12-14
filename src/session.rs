@@ -191,6 +191,17 @@ impl GameSession {
         }
     }
 
+    pub(crate) fn poe1_owned_distances(
+        &self,
+        process: &Process,
+        sources: Option<&[u16]>,
+    ) -> io::Result<Vec<f32>> {
+        match &self.reader {
+            Reader::Poe1(adapter) => adapter.owned_distances(process, sources),
+            Reader::Poe2(_) => Err(unsupported()),
+        }
+    }
+
     pub(crate) fn poe1_deployment_counts(
         &self,
         process: &Process,

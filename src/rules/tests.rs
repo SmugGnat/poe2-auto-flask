@@ -319,3 +319,81 @@ fn enemy_buff_filters_round_trip_and_leave_old_conditions_unchanged() {
         rule.validate(game).unwrap();
     }
 }
+
+#[test]
+fn owned_entity_distance_counts_only_the_matching_positions() {
+    let mut filter = DistanceFilter {
+        enabled: true,
+        evaluator: Evaluator::AtMost,
+    };
+    let positions = [10.0_f32.powi(2), 75.0_f32.powi(2), 100.0_f32.powi(2)];
+    assert_eq!(filter.count(&positions, 75), Some(2));
+    assert_eq!(filter.count(&[100.0_f32.powi(2); 3], 75), Some(0));
+    assert_eq!(filter.count(&[10.0_f32.powi(2); 3], 75), Some(3));
+    assert_eq!(filter.count(&[], 75), Some(0));
+    for (operator, expected) in [
+        (Evaluator::Equal, 1),
+        (Evaluator::NotEqual, 2),
+        (Evaluator::Greater, 1),
+        (Evaluator::AtLeast, 2),
+        (Evaluator::Less, 1),
+        (Evaluator::AtMost, 2),
+    ] {
+        filter.evaluator = operator;
+        assert_eq!(filter.count(&positions, 75), Some(expected));
+    }
+    filter.evaluator = Evaluator::AtMost;
+    assert_eq!(filter.count(&[0.0, 1.0], 0), Some(1));
+    for invalid in [f32::NAN, f32::INFINITY, -1.0] {
+        assert_eq!(filter.count(&[invalid], 75), None);
+    }
+    filter.enabled = false;
+    assert_eq!(filter.count(&positions, 75), Some(3));
+}
+
+#[test]
+fn owned_distance_settings_persist_without_changing_legacy_count_rules() {
+    let old = r#"
+field = 'owned_entity_count'
+evaluator = 'less'
+value = 3
+entity_skill = 'ArtilleryBallistaPlayer'
+"#;
+    let mut condition: Condition = toml::from_str(old).unwrap();
+    assert!(!condition.distance.enabled);
+    assert_eq!(condition.radius, 60);
+    assert!(!toml::to_string(&condition).unwrap().contains("distance"));
+    condition.distance.enabled = true;
+    condition.radius = 75;
+    condition.validate().unwrap();
+    assert_eq!(
+        condition.matches(
+            condition
+                .distance
+                .count(&[100.0_f32.powi(2); 3], 75)
+                .map(|n| n as f64)
+        ),
+        Match::Yes
+    );
+    assert_eq!(
+        condition.matches(
+            condition
+                .distance
+                .count(&[10.0_f32.powi(2); 3], 75)
+                .map(|n| n as f64)
+        ),
+        Match::No
+    );
+    assert_eq!(condition.matches(None), Match::Unavailable);
+    condition.distance.evaluator = Evaluator::Greater;
+    condition.distance.enabled = false;
+    let raw = toml::to_string(&condition).unwrap();
+    assert_eq!(toml::from_str::<Condition>(&raw).unwrap(), condition);
+    condition.distance.enabled = true;
+    condition.radius = 151;
+    assert_eq!(condition.validate().unwrap_err().0, RuleField::Radius);
+    condition.radius = 0;
+    condition.validate().unwrap();
+    condition.field = Field::OwnedEntityBuff;
+    assert_eq!(condition.validate().unwrap_err().0, RuleField::Radius);
+}

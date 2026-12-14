@@ -273,7 +273,10 @@ fn wait_for_game_state(
         }
 
         match GameSession::probe(process, game) {
-            Ok(probe) => return Ok(Some(probe)),
+            Ok(probe) => {
+                control.clear_read_failure();
+                return Ok(Some(probe));
+            }
             Err(error) => {
                 if error.kind() == io::ErrorKind::NotFound {
                     signature_failures = signature_failures.saturating_add(1);
@@ -291,6 +294,11 @@ fn wait_for_game_state(
                     println!("Status: WAITING FOR GAME STATE");
                     notice_shown = true;
                 }
+                control.report_read_failure(
+                    "Game state",
+                    &error.to_string(),
+                    std::time::Instant::now(),
+                );
                 failures.warn("Startup", &error.to_string());
                 control.wait(GAME_STATE_RETRY_INTERVAL);
             }

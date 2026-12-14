@@ -160,6 +160,14 @@ impl Adapter {
         super::offering::sample_owned(process, &self.probe, buffs, sources)
     }
 
+    pub(crate) fn owned_distances(
+        &self,
+        process: &Process,
+        sources: Option<&[u16]>,
+    ) -> io::Result<Vec<f32>> {
+        super::offering::owned_distances(process, &self.probe, sources)
+    }
+
     pub(crate) fn deployment_counts(
         &self,
         process: &Process,

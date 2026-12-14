@@ -11,7 +11,8 @@ use std::time::{Duration, Instant};
 
 use poe2_auto_flask::poe1::skills::SkillId;
 use poe2_auto_flask::runtime::{
-    BackendCommand, BackendControl, BackendStatus, Connection, ObservedBuffs,
+    BackendCommand, BackendControl, BackendStatus, Connection, FailureTracker, ObservedBuffs,
+    ReadFailure,
 };
 use poe2_auto_flask::telemetry::{Pool, Reader, Snapshot};
 use poe2_auto_flask::{backend, game::Game};
@@ -29,8 +30,43 @@ struct SkillRequest {
 struct DisplayState {
     backend: Option<BackendStatus>,
     telemetry: Option<Snapshot>,
+    read_failure: Option<ReadFailure>,
+    presentation_epoch: u64,
     presentation_buffs: ObservedBuffs,
     skill_request: SkillRequest,
+}
+
+impl DisplayState {
+    fn finish_read(
+        &mut self,
+        tracker: &mut FailureTracker,
+        reading: io::Result<Snapshot>,
+        current: bool,
+        now: Instant,
+    ) -> bool {
+        let (sample, failure) = if current {
+            if self.telemetry.is_none() && self.read_failure.is_none() {
+                tracker.clear();
+            }
+            match reading {
+                Ok(sample) => {
+                    tracker.clear();
+                    (Some(sample), None)
+                }
+                Err(error) => (
+                    None,
+                    Some(tracker.record("Live display", &error.to_string(), now)),
+                ),
+            }
+        } else {
+            tracker.clear();
+            (None, None)
+        };
+        let changed = self.telemetry != sample || self.read_failure != failure;
+        self.telemetry = sample;
+        self.read_failure = failure;
+        changed
+    }
 }
 
 fn detected_skills(present: Option<&BTreeSet<SkillId>>) -> DetectedSkills {
@@ -109,8 +145,13 @@ impl BackendHost {
         window.on_presentation_changed(move |active| {
             visibility.store(active, Ordering::Release);
             // Never show a pre-minimize sample as if it were live.
-            if !active {
-                visibility_state.lock().unwrap().telemetry = None;
+            {
+                let mut state = visibility_state.lock().unwrap();
+                state.presentation_epoch = state.presentation_epoch.wrapping_add(1);
+                if !active {
+                    state.telemetry = None;
+                    state.read_failure = None;
+                }
             }
             let _ = wake.try_send(BackendCommand::RequestStatus);
         });
@@ -156,6 +197,7 @@ impl BackendHost {
                     status.seen_buffs.merge(&state.presentation_buffs);
                     status
                 });
+                editor.presentation_failure = state.read_failure;
                 editor.update_backend_state(&ui);
                 crate::rules_ui::sync_input_preview(&editor, &ui);
                 drop(editor);
@@ -203,6 +245,7 @@ impl BackendHost {
                 let mut target = None;
                 let mut next_sample = Instant::now();
                 let mut last_skill_request = SkillRequest::default();
+                let mut read_failures = FailureTracker::default();
                 let capture_covered = |status: Option<&BackendStatus>| {
                     window_open.load(Ordering::Acquire)
                         && status.is_some_and(|status| {
@@ -216,8 +259,22 @@ impl BackendHost {
                     let active = visible.load(Ordering::Acquire);
                     let sample_due =
                         (active || capture_covered(status.as_ref())) && target.is_some();
+                    let warning_due = active
+                        && latest
+                            .lock()
+                            .unwrap()
+                            .read_failure
+                            .as_ref()
+                            .is_some_and(|failure| !failure.persistent);
+                    let next_wake = if warning_due {
+                        read_failures
+                            .deadline()
+                            .map_or(next_sample, |at| at.min(next_sample))
+                    } else {
+                        next_sample
+                    };
                     let event = if sample_due {
-                        events.recv_timeout(next_sample.saturating_duration_since(Instant::now()))
+                        events.recv_timeout(next_wake.saturating_duration_since(Instant::now()))
                     } else {
                         events
                             .recv()
@@ -238,6 +295,8 @@ impl BackendHost {
                                 target = next_target;
                                 reader = None;
                                 display.telemetry = None;
+                                display.read_failure = None;
+                                read_failures.clear();
                                 display.presentation_buffs = ObservedBuffs::default();
                                 next_sample = Instant::now();
                             }
@@ -257,13 +316,17 @@ impl BackendHost {
                     }
                     if visible.load(Ordering::Acquire) && Instant::now() >= next_sample {
                         if let Some((game, pid)) = target {
-                            if reader.is_none() {
-                                reader = Reader::open(game, pid).ok();
-                            }
-                            let mut sample = reader
-                                .as_mut()
-                                .and_then(|r| r.sample(skill_request.active).ok());
-                            let retry = if sample.is_some() {
+                            let epoch = latest.lock().unwrap().presentation_epoch;
+                            let mut reading = (|| {
+                                if reader.is_none() {
+                                    reader = Some(Reader::open(game, pid)?);
+                                }
+                                reader
+                                    .as_mut()
+                                    .expect("opened reader")
+                                    .sample(skill_request.active)
+                            })();
+                            let retry = if reading.is_ok() {
                                 500
                             } else if reader.is_some() {
                                 1500
@@ -271,7 +334,7 @@ impl BackendHost {
                                 5000
                             };
                             let observed = if game == poe2_auto_flask::game::Game::Poe2
-                                && sample.is_some()
+                                && reading.is_ok()
                                 && !status.as_ref().is_some_and(|s| s.enabled && s.focused)
                             {
                                 reader.as_mut().and_then(|r| r.poe2_buff_catalog().ok())
@@ -283,22 +346,23 @@ impl BackendHost {
                             // A scan started before leaving or reopening Skills
                             // cannot supply the result for the new view.
                             if skill_request != display.skill_request {
-                                if let Some(sample) = &mut sample {
+                                if let Ok(sample) = &mut reading {
                                     sample.present_skills = None;
                                 }
                             }
-                            let sample = if visible.load(Ordering::Acquire) {
-                                sample
-                            } else {
-                                None
-                            };
+                            let current = visible.load(Ordering::Acquire)
+                                && epoch == display.presentation_epoch;
+                            changed |= display.finish_read(
+                                &mut read_failures,
+                                reading,
+                                current,
+                                Instant::now(),
+                            );
                             if visible.load(Ordering::Acquire) {
                                 if let Some(observed) = observed {
                                     changed |= display.presentation_buffs.merge(&observed);
                                 }
                             }
-                            changed |= display.telemetry != sample;
-                            display.telemetry = sample;
                         }
                     } else if capture_covered(status.as_ref()) && Instant::now() >= next_sample {
                         // Keep collecting just the PoE2 buff catalog while the game
@@ -314,6 +378,14 @@ impl BackendHost {
                                 observed.filter(|_| capture_covered(status.as_ref()))
                             {
                                 latest.lock().unwrap().presentation_buffs.merge(&observed);
+                            }
+                        }
+                    }
+                    if visible.load(Ordering::Acquire) && read_failures.persistent(Instant::now()) {
+                        if let Some(failure) = latest.lock().unwrap().read_failure.as_mut() {
+                            if !failure.persistent {
+                                failure.persistent = true;
+                                changed = true;
                             }
                         }
                     }
@@ -397,67 +469,4 @@ impl Drop for BackendHost {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn readouts_group_large_values_and_keep_unknown_distinct_from_zero() {
-        for (value, expected) in [
-            (0, "0"),
-            (999, "999"),
-            (1000, "1,000"),
-            (4347, "4,347"),
-            (10_000_000, "10,000,000"),
-            (i32::MIN, "-2,147,483,648"),
-        ] {
-            assert_eq!(grouped_number(value), expected);
-        }
-        assert_eq!(pool_text(None).as_str(), "—");
-        assert_eq!(
-            pool_text(Some(Pool {
-                current: 0,
-                maximum: 0
-            }))
-            .as_str(),
-            "0/0"
-        );
-        assert_eq!(
-            pool_text(Some(Pool {
-                current: 4364,
-                maximum: 4364
-            }))
-            .as_str(),
-            "4,364/4,364"
-        );
-    }
-
-    #[test]
-    fn explicit_quit_is_delivered_when_restore_requests_fill_the_queue() {
-        let (commands, receiver) = mpsc::sync_channel(8);
-        for _ in 0..8 {
-            commands.send(BackendCommand::RequestStatus).unwrap();
-        }
-        let (done_tx, completion) = mpsc::channel();
-        let stopped = Arc::new(AtomicBool::new(false));
-        let worker_stopped = stopped.clone();
-        let worker = thread::spawn(move || {
-            // Model a worker finishing a read before it drains UI commands.
-            thread::sleep(Duration::from_millis(10));
-            while let Ok(command) = receiver.recv() {
-                if matches!(command, BackendCommand::Shutdown) {
-                    worker_stopped.store(true, Ordering::Release);
-                    let _ = done_tx.send(());
-                    break;
-                }
-            }
-        });
-        let mut host = BackendHost {
-            commands,
-            completion,
-            worker: Some(worker),
-            bridge: None,
-        };
-        host.shutdown();
-        assert!(stopped.load(Ordering::Acquire));
-    }
-}
+mod tests;

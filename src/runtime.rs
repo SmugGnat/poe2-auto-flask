@@ -7,6 +7,9 @@ use std::time::Duration;
 use crate::config::{Config, ConfigManager};
 use crate::game::Game;
 
+mod failure;
+pub use failure::{FailureTracker, ReadFailure, READ_FAILURE_DELAY};
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Connection {
     #[default]
@@ -35,6 +38,7 @@ pub struct BackendStatus {
     pub focused: bool,
     pub reason: String,
     pub config_error: Option<String>,
+    pub read_failure: Option<ReadFailure>,
     pub applied: Option<AppliedSettings>,
     pub seen_buffs: ObservedBuffs,
 }
@@ -82,6 +86,7 @@ pub struct BackendControl {
     commands: Option<Receiver<BackendCommand>>,
     pending: bool,
     stopping: bool,
+    failure_tracker: FailureTracker,
     selected_game: Option<Game>,
 }
 
@@ -93,6 +98,7 @@ impl BackendControl {
             commands: None,
             pending: false,
             stopping: false,
+            failure_tracker: FailureTracker::default(),
             selected_game: None,
         }
     }
@@ -141,6 +147,9 @@ impl BackendControl {
         reason: impl Into<String>,
     ) {
         let reason = reason.into();
+        if self.status.connection != connection || self.status.game != game {
+            self.clear_read_failure();
+        }
         self.update(|state| {
             state.connection = connection;
             state.game = game;
@@ -162,6 +171,9 @@ impl BackendControl {
     }
 
     pub fn attached(&mut self, pid: u32) {
+        if self.status.process_id != Some(pid) {
+            self.clear_read_failure();
+        }
         self.update(|state| {
             if state.process_id != Some(pid) {
                 state.seen_buffs = ObservedBuffs::default();
@@ -194,6 +206,43 @@ impl BackendControl {
             state.focused = focused;
             state.reason = reason.to_owned();
         });
+    }
+
+    #[cfg(any(windows, test))]
+    pub(crate) fn report_read_failure(
+        &mut self,
+        stage: &str,
+        reason: &str,
+        now: std::time::Instant,
+    ) {
+        let report = self.failure_tracker.record(stage, reason, now);
+        if self.status.read_failure.as_ref() != Some(&report) {
+            self.update(|state| state.read_failure = Some(report));
+        }
+    }
+
+    #[cfg(any(windows, test))]
+    pub(crate) fn advance_read_failure(&mut self, now: std::time::Instant) {
+        if self
+            .status
+            .read_failure
+            .as_ref()
+            .is_some_and(|failure| !failure.persistent)
+            && self.failure_tracker.persistent(now)
+        {
+            self.update(|state| {
+                if let Some(failure) = &mut state.read_failure {
+                    failure.persistent = true;
+                }
+            });
+        }
+    }
+
+    pub(crate) fn clear_read_failure(&mut self) {
+        self.failure_tracker.clear();
+        if self.status.read_failure.is_some() {
+            self.update(|state| state.read_failure = None);
+        }
     }
 
     pub fn applied(&mut self, manager: &ConfigManager) {
@@ -335,5 +384,51 @@ mod tests {
         assert_eq!(events.recv().unwrap(), connected);
         control.connection(Connection::Waiting, Some(Game::Poe1), "Waiting");
         assert_eq!(events.recv().unwrap().process_id, None);
+    }
+    #[test]
+    fn read_failure_details_coalesce_promote_and_clear_without_disarming() {
+        use std::time::Instant;
+        let (mut control, events, _commands) = BackendControl::supervised();
+        control.connection(Connection::Connected, Some(Game::Poe2), "ENABLED");
+        control.automation(true, true, "ENABLED");
+        events.try_iter().for_each(drop);
+        let now = Instant::now();
+        control.report_read_failure("Game data", "Buff vector changed", now);
+        let first = events.recv().unwrap();
+        assert!(first.enabled);
+        assert!(!first.read_failure.unwrap().persistent);
+        control.report_read_failure("Game data", "Buff vector changed", now);
+        assert!(
+            events.try_recv().is_err(),
+            "unchanged failures must not flood the channel"
+        );
+        control.automation(true, false, "PAUSED (not focused)");
+        events.try_iter().for_each(drop);
+        control.advance_read_failure(now + READ_FAILURE_DELAY);
+        let paused = events.recv().unwrap();
+        assert!(!paused.focused);
+        assert!(paused.enabled);
+        assert!(
+            paused.read_failure.unwrap().persistent,
+            "failure remains inspectable after focusing the UI"
+        );
+        control.report_read_failure("Reconnect", "Player unavailable", now + READ_FAILURE_DELAY);
+        let retry = events.recv().unwrap().read_failure.unwrap();
+        assert_eq!(retry.first_reason.as_deref(), Some("Buff vector changed"));
+        control.clear_read_failure();
+        assert!(events.recv().unwrap().read_failure.is_none());
+        assert!(control.status.enabled);
+        control.report_read_failure("Game data", "Skill unavailable", now + READ_FAILURE_DELAY);
+        control.connection(Connection::Waiting, Some(Game::Poe1), "Waiting");
+        assert!(
+            control.status.read_failure.is_none(),
+            "no stale issue after disconnect or switching games"
+        );
+        control.report_read_failure("Game data", "Old process failure", now);
+        control.attached(123);
+        assert!(
+            control.status.read_failure.is_none(),
+            "new processes never inherit old failures"
+        );
     }
 }

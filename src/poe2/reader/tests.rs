@@ -158,3 +158,57 @@ fn dead_life_remains_a_valid_sample_but_invalid_life_blocks_all_resources() {
     set_pool(&mut life, LIFE_HEALTH, pool(0, 0));
     assert!(read_life_vitals(&process, life.as_ptr() as usize).is_err());
 }
+
+#[test]
+fn poe2_overflow_keeps_each_resources_real_current_and_normal_maximum() {
+    let process = Process::current_for_tests().unwrap();
+    for resource in [LIFE_HEALTH, LIFE_MANA, LIFE_ENERGY_SHIELD] {
+        let mut life = life_memory();
+        set_pool(&mut life, resource, pool(1500, 1000));
+        let observed = read_life_vitals(&process, life.as_ptr() as usize)
+            .expect("PoE2 resource overflow must not invalidate game state");
+        let resource = match resource {
+            LIFE_HEALTH => observed.health,
+            LIFE_MANA => observed.mana.unwrap(),
+            _ => observed.energy_shield.unwrap(),
+        };
+        assert_eq!(resource.current, 1500);
+        assert_eq!(resource.usable_max(), 1000);
+        assert_eq!(resource.percentage(), Some(150.0));
+    }
+}
+
+#[test]
+fn overflow_does_not_relax_resource_identity_or_sanity_checks() {
+    let process = Process::current_for_tests().unwrap();
+    for invalid in [
+        pool(MAX_VITAL_TOTAL + 1, 1000),
+        pool(1500, -1000),
+        pool(1500, MAX_VITAL_TOTAL + 1),
+        pool(1, 0),
+        pool(-1001, 1000),
+        VitalPool {
+            reserved_flat: 1001,
+            ..pool(1500, 1000)
+        },
+        VitalPool {
+            reserved_fraction: 10001,
+            ..pool(1500, 1000)
+        },
+    ] {
+        let mut life = life_memory();
+        set_pool(&mut life, LIFE_MANA, invalid);
+        assert!(
+            read_life_vitals(&process, life.as_ptr() as usize).is_err(),
+            "{invalid:?}"
+        );
+    }
+    let mut life = life_memory();
+    set_pool(&mut life, LIFE_MANA, pool(1500, 1000));
+    life[LIFE_MANA + VITAL_OWNER..LIFE_MANA + VITAL_OWNER + 8].fill(0);
+    assert!(read_life_vitals(&process, life.as_ptr() as usize).is_err());
+    assert!(
+        !pool(1500, 1000).looks_valid(),
+        "shared/PoE1 validation stays unchanged"
+    );
+}
