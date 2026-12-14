@@ -17,6 +17,7 @@ const MAX_FLASK_SLOTS: usize = 5;
 pub enum ActionKind {
     Flask { slot: usize },
     Skill,
+    Input,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -26,6 +27,12 @@ pub struct ActionRequest {
 }
 
 impl ActionRequest {
+    pub fn input(binding: KeyBinding) -> Self {
+        Self {
+            kind: ActionKind::Input,
+            binding,
+        }
+    }
     pub fn flask(slot: usize, binding: KeyBinding) -> Self {
         Self {
             kind: ActionKind::Flask { slot },
@@ -55,14 +62,6 @@ pub enum DispatchError {
     Input(io::Error),
 }
 
-impl DispatchError {
-    pub fn into_io(self) -> io::Error {
-        match self {
-            Self::Validation(error) | Self::Input(error) => error,
-        }
-    }
-}
-
 /// Recheck focus, Ctrl and the mouse target across policy validation. A read
 /// can finish after the user moves the pointer or starts a price check.
 /// The policy decides whether to re-sample memory, effects or chat.
@@ -77,10 +76,59 @@ pub fn dispatch<T>(
             is_process_foreground(process.pid())
                 && !control_is_down()
                 && action.binding.pointer_allows(process.pid())
+                && (action.kind != ActionKind::Input
+                    || crate::input::input_available(action.binding))
         },
         validate,
-        send_key,
+        |binding| {
+            if action.kind == ActionKind::Input {
+                crate::input::send_input(binding)
+            } else {
+                send_key(binding)
+            }
+        },
     )
+}
+
+pub(crate) fn dispatch_rule<T>(
+    process: &Process,
+    action: ActionRequest,
+    hold: bool,
+    validate: impl FnOnce() -> io::Result<Option<T>>,
+) -> Result<Dispatch<(T, Option<crate::input::held::HeldInput>)>, DispatchError> {
+    let mut held = None;
+    let result = if hold {
+        if action.kind != ActionKind::Skill {
+            return Err(DispatchError::Input(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "Only skill actions can hold input",
+            )));
+        }
+        let prepared = crate::input::held::PreparedHold::new(process.pid(), action.binding)
+            .map_err(DispatchError::Input)?;
+        dispatch_with(
+            action,
+            || {
+                is_process_foreground(process.pid())
+                    && !control_is_down()
+                    && action.binding.pointer_allows(process.pid())
+            },
+            validate,
+            |_| {
+                held = Some(prepared.start()?);
+                Ok(())
+            },
+        )
+    } else {
+        dispatch(process, action, validate)
+    };
+    result.map(|result| match result {
+        Dispatch::Skipped => Dispatch::Skipped,
+        Dispatch::Sent { validated, sent_at } => Dispatch::Sent {
+            validated: (validated, held),
+            sent_at,
+        },
+    })
 }
 
 fn dispatch_with<T>(
@@ -91,7 +139,7 @@ fn dispatch_with<T>(
 ) -> Result<Dispatch<T>, DispatchError> {
     match action.kind {
         ActionKind::Flask { slot } if slot < MAX_FLASK_SLOTS => {}
-        ActionKind::Skill => {}
+        ActionKind::Skill | ActionKind::Input => {}
         ActionKind::Flask { .. } => {
             return Err(DispatchError::Input(io::Error::new(
                 io::ErrorKind::InvalidInput,

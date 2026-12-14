@@ -41,6 +41,10 @@ pub trait GameAutomationPolicy {
     fn bindings_pause(&self, toggle: AutomationKey) -> Option<&'static str>;
 
     /// These hooks reset only game-specific state, not the shared session.
+    fn control_is_down(&self) -> bool {
+        control_is_down()
+    }
+    fn observe_input(&mut self, pid: u32, armed: bool);
     fn on_arm_change(&mut self, armed: bool);
     fn on_inactive(&mut self);
     fn on_focus_lost(&mut self);
@@ -185,7 +189,7 @@ pub fn run<P: GameAutomationPolicy>(
 
         let focused = is_process_foreground(process.pid());
         let toggle_down = toggle.is_down();
-        let ctrl_down = focused && (latch.armed || toggle_down) && control_is_down();
+        let ctrl_down = focused && (latch.armed || toggle_down) && policy.control_is_down();
         if let Some(armed) = latch.observe(toggle_down, focused && !ctrl_down) {
             policy.on_arm_change(armed);
             needs_refresh = armed;
@@ -199,6 +203,7 @@ pub fn run<P: GameAutomationPolicy>(
                 },
             );
         }
+        policy.observe_input(process.pid(), latch.armed);
         if !latch.armed {
             control_pause = ControlPause::default();
             failures.clear();
@@ -265,6 +270,7 @@ pub fn run<P: GameAutomationPolicy>(
                 show(&mut status, next);
             }
             TickOutcome::RefreshFailed(reason) => {
+                policy.on_inactive();
                 failures.warn("Live", &reason);
                 needs_refresh = true;
                 next_refresh = started + REFRESH_RETRY;

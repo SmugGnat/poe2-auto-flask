@@ -111,6 +111,9 @@ impl GameAutomationPolicy for Policy {
     }
 
     fn on_config_reload(&mut self, event: ConfigReload, config: &Config) {
+        if !matches!(event, ConfigReload::Unchanged) {
+            self.custom_rules.stop_channel();
+        }
         match event {
             ConfigReload::Reloaded | ConfigReload::ProfileSwitched => {
                 if let Err(error) = self.custom_rules.load(
@@ -142,6 +145,7 @@ impl GameAutomationPolicy for Policy {
 
     fn check_bindings(&mut self) {
         if self.bindings.reload() {
+            self.custom_rules.stop_channel();
             println!("{}", binding_label(self.bindings.current()));
             warn_key_conflicts(&self.skill_rules, self.bindings.current());
         }
@@ -172,28 +176,38 @@ impl GameAutomationPolicy for Policy {
         }
     }
 
+    fn control_is_down(&self) -> bool {
+        self.custom_rules.control_is_down()
+    }
+
+    fn observe_input(&mut self, pid: u32, armed: bool) {
+        self.custom_rules.observe_input(pid, armed);
+    }
+
     fn on_arm_change(&mut self, _armed: bool) {
         self.run_tracker.reset();
-        self.custom_rules.reset_movement();
+        self.custom_rules.reset_conditions();
         self.activation_guard.reset();
         self.rotation.reset();
     }
 
     fn on_inactive(&mut self) {
+        self.custom_rules.stop_channel();
+        self.custom_rules.discard_input_edges();
         self.run_tracker.reset();
         self.custom_rules.reset_movement();
     }
 
     fn on_focus_lost(&mut self) {
         self.run_tracker.reset();
-        self.custom_rules.reset_movement();
+        self.custom_rules.reset_conditions();
     }
 
     fn after_refresh(&mut self) {
         self.activation_guard.reset();
         self.rotation.reset();
         self.run_tracker.reset();
-        self.custom_rules.reset_movement();
+        self.custom_rules.reset_conditions();
         self.flask_read_warning = false;
     }
 
@@ -223,13 +237,32 @@ impl GameAutomationPolicy for Policy {
         };
         if !state.area_allowed {
             self.run_tracker.reset();
-            self.custom_rules.reset_movement();
+            self.custom_rules.reset_conditions();
             return Ok(TickOutcome::Status("PAUSED (town or hideout)"));
         }
         if state.vitals.health.current <= 0 {
             self.run_tracker.reset();
-            self.custom_rules.reset_movement();
+            self.custom_rules.reset_conditions();
             return Ok(TickOutcome::Status("PAUSED (dead)"));
+        }
+
+        if self.custom_rules.holding() {
+            if self.custom_rules.needs_movement() {
+                self.custom_rules
+                    .sample_movement(session.poe1_animation(process).ok(), started);
+            }
+            let area = session.poe1_area(process)?.clone();
+            self.custom_rules
+                .maintain_channel(crate::rule_runtime::channel::ChannelTick {
+                    game: crate::game::Game::Poe1,
+                    process,
+                    session,
+                    vitals: state.vitals,
+                    area: &area,
+                    bindings: None,
+                    now: started,
+                })?;
+            return Ok(TickOutcome::Status("ENABLED (channelling)"));
         }
 
         let flask_demand = matches!(self.bindings.current(), BindingState::Ready(_))
@@ -246,7 +279,7 @@ impl GameAutomationPolicy for Policy {
         // requests a flask, a skill, or both.
         match state.chat(session, process) {
             Ok(true) => {
-                self.custom_rules.reset_movement();
+                self.custom_rules.reset_conditions();
                 return Ok(TickOutcome::Status("PAUSED (chat or focus)"));
             }
             Ok(false) => {}
@@ -257,7 +290,7 @@ impl GameAutomationPolicy for Policy {
             Err(error) => return Ok(TickOutcome::RefreshFailed(error.to_string())),
         };
         if blocks_grace_period(effects) {
-            self.custom_rules.reset_movement();
+            self.custom_rules.reset_conditions();
             return Ok(TickOutcome::Status("ENABLED"));
         }
 
@@ -367,11 +400,11 @@ impl GameAutomationPolicy for Policy {
             Err(error) => return Ok(TickOutcome::RefreshFailed(error.to_string())),
         };
         if preflight.chat || preflight.vitals.health.current <= 0 {
-            self.custom_rules.reset_movement();
+            self.custom_rules.reset_conditions();
             return Ok(TickOutcome::Status("PAUSED (chat or focus)"));
         }
         if blocks_grace_period(&preflight.effects) {
-            self.custom_rules.reset_movement();
+            self.custom_rules.reset_conditions();
             return Ok(TickOutcome::Status("ENABLED"));
         }
         // Keep tracking on ticks where built-in actions take priority.
@@ -488,7 +521,7 @@ impl Policy {
         };
         match session.poe1_chat_active(process) {
             Ok(true) => {
-                self.custom_rules.reset_movement();
+                self.custom_rules.reset_conditions();
                 return Ok(TickOutcome::Status("PAUSED (chat or focus)"));
             }
             Ok(false) => {}
@@ -531,7 +564,7 @@ impl Policy {
                 }
             }
             Ok(Some(RuleDispatch::Flask { slot, kind })) => self.rotation.record(slot, kind),
-            Ok(None) => {}
+            Ok(None | Some(RuleDispatch::Input)) => {}
             Err(DispatchError::Validation(error)) => {
                 return Ok(TickOutcome::RefreshFailed(error.to_string()))
             }

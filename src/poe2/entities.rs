@@ -2,6 +2,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::io;
 
+use crate::enemy_buffs::{EnemyBuffs, EnemyEffects};
 use crate::process::Process;
 
 use super::buffs;
@@ -26,6 +27,7 @@ pub(crate) struct Nearby {
     pub targetable: usize,
     pub enemies: Vec<(u8, f32)>,
     pub corpses: Vec<f32>,
+    pub buffs: EnemyBuffs,
 }
 
 impl Nearby {
@@ -125,12 +127,21 @@ pub(crate) fn nearby(process: &Process, probe: &Probe) -> io::Result<Nearby> {
                 }
                 None => 0,
             };
-            if buffs::entity_effects(process, entity)?
+            let effects = buffs::entity_effects(process, entity)?;
+            if effects
                 .iter()
                 .any(|effect| effect.definition_name.as_deref() == Some("hidden_monster"))
             {
                 continue;
             }
+            result.buffs.enemies.push(EnemyEffects {
+                rarity,
+                distance_squared: distance,
+                names: effects
+                    .into_iter()
+                    .filter_map(|effect| effect.definition_name)
+                    .collect(),
+            });
             result.enemies.push((rarity, distance));
         }
         Ok(result)
@@ -323,7 +334,7 @@ pub(super) fn valid_entity(process: &Process, id: u32, address: usize) -> io::Re
     Ok(process.read_exact::<1>(address + VALID)?[0] & 1 == 0 && entity_id(process, address)? == id)
 }
 
-fn position(process: &Process, entity: usize) -> io::Result<[f32; 2]> {
+pub(super) fn position(process: &Process, entity: usize) -> io::Result<[f32; 2]> {
     let render = component(process, entity, "Render")?;
     let values = process.read_exact::<8>(render + RENDER_XY)?;
     let coordinates = [0, 4].map(|offset| f32::from_bits(u32_at(&values, offset)) / WORLD_TO_GRID);

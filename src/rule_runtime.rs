@@ -6,11 +6,13 @@ use std::time::{Duration, Instant};
 pub use poe2::flasks::FLASK_SLOT_NAMES as POE2_FLASK_SLOT_NAMES;
 
 use crate::action::ActionKind;
-use crate::action::{dispatch, ActionRequest, Dispatch, DispatchError};
+use crate::action::{dispatch_rule, ActionRequest, Dispatch, DispatchError};
 use crate::area::AreaInfo;
+use crate::enemy_buffs::EnemyBuffs;
 use crate::game::Game;
 pub use crate::game_state::MovementState;
 use crate::game_state::{LiveVitals, VitalPool};
+use crate::input::monitor::{InputCapture, InputFrame};
 use crate::input::{AutomationKey, KeyBinding};
 use crate::movement::{RunTracker, SAMPLE_MAX_GAP};
 use crate::poe1::{
@@ -31,14 +33,22 @@ use crate::rules::{
 };
 use crate::session::GameSession;
 
+pub(crate) mod channel;
+
 #[derive(Default)]
 pub(crate) struct RuleRuntime {
+    channel: Option<channel::Channel>,
     settings: RuleSettings,
     keys: Vec<Vec<Option<KeyBinding>>>,
     last_dispatch: BTreeMap<u32, Instant>,
     needs_movement: bool,
     run_tracker: RunTracker,
     movement: Option<MovementSample>,
+    input: Option<InputCapture>,
+    input_frame: Option<InputFrame>,
+    input_paused: bool,
+    input_keys: Vec<KeyBinding>,
+    input_retry: Option<Instant>,
 }
 
 impl RuleRuntime {
@@ -47,6 +57,9 @@ impl RuleRuntime {
         settings: &RuleSettings,
         profile_switched: bool,
     ) -> io::Result<()> {
+        if profile_switched || self.settings != *settings {
+            self.stop_channel();
+        }
         if profile_switched {
             self.last_dispatch.clear();
             self.reset_movement();
@@ -66,6 +79,22 @@ impl RuleRuntime {
             .collect::<io::Result<_>>()?;
         self.last_dispatch
             .retain(|id, _| settings.rules.iter().any(|rule| rule.id == *id));
+        self.input = None;
+        self.input_paused = true;
+        self.input_retry = None;
+        self.input_keys = settings
+            .rules
+            .iter()
+            .filter(|rule| settings.enabled && rule.enabled)
+            .flat_map(|rule| &rule.branches)
+            .flat_map(|branch| &branch.groups)
+            .flat_map(|group| &group.conditions)
+            .filter(|condition| condition.field == Field::Input)
+            .filter_map(|condition| condition.input.as_ref())
+            .map(|input| KeyBinding::parse_input(&input.key))
+            .collect::<io::Result<Vec<_>>>()?;
+        self.input_keys.sort_unstable();
+        self.input_keys.dedup();
         self.settings = settings.clone();
         self.keys = keys;
         self.needs_movement = settings.enabled
@@ -80,6 +109,69 @@ impl RuleRuntime {
                 });
         self.reset_movement();
         Ok(())
+    }
+
+    pub(crate) fn observe_input(&mut self, pid: u32, armed: bool) {
+        self.input_frame = None;
+        if !armed || self.input_keys.is_empty() {
+            self.input = None;
+            self.input_paused = true;
+            self.input_retry = None;
+            return;
+        }
+        if self
+            .input
+            .as_ref()
+            .is_some_and(|capture| !capture.is_healthy())
+        {
+            self.input = None;
+            self.input_retry = Some(Instant::now() + Duration::from_secs(5));
+        }
+        if self.input.is_none() && self.input_retry.is_none_or(|at| Instant::now() >= at) {
+            match InputCapture::new(pid, self.input_keys.clone()) {
+                Ok(capture) => {
+                    self.input = Some(capture);
+                    self.input_retry = None;
+                }
+                Err(error) => {
+                    eprintln!("Input conditions unavailable: {error}");
+                    self.input_retry = Some(Instant::now() + Duration::from_secs(5));
+                }
+            }
+        }
+        // Advance every engine tick, including ticks used by built-in actions.
+        // A press cannot queue behind another action or an unavailable game state.
+        self.input_frame = self.input.as_mut().and_then(InputCapture::frame);
+    }
+
+    pub(crate) fn reset_conditions(&mut self) {
+        self.stop_channel();
+        self.input_frame = None;
+        self.reset_movement();
+        if !self.input_paused {
+            if let Some(input) = self.input.as_mut() {
+                input.reset();
+            }
+        }
+        self.input_paused = true;
+    }
+
+    fn resume_input(&mut self) {
+        if self.input_paused {
+            // Chat/death/area pauses cannot carry a press into a valid tick.
+            self.input_frame = None;
+            if let Some(input) = self.input.as_mut() {
+                input.reset();
+            }
+            self.input_paused = false;
+        }
+    }
+
+    pub(crate) fn discard_input_edges(&mut self) {
+        self.input_frame = None;
+        if let Some(input) = self.input.as_mut() {
+            input.discard_edges();
+        }
     }
 
     pub(crate) fn needs_movement(&self) -> bool {
@@ -126,6 +218,7 @@ impl RuleRuntime {
         if !self.active() {
             return Ok(None);
         }
+        self.resume_input();
         let RuleTick {
             game,
             process,
@@ -137,7 +230,9 @@ impl RuleRuntime {
             flask_guard,
             now,
         } = context;
+        let input = self.input_frame.clone();
         let mut observation = Observation::new(game, process, session, vitals, area);
+        observation.input = input.clone();
         let candidate = self
             .settings
             .rules
@@ -152,7 +247,8 @@ impl RuleRuntime {
                         .map_or(Duration::MAX, |last| now.saturating_duration_since(*last));
                     if elapsed < Duration::from_millis(u64::from(branch.action.interval_ms))
                         || key.is_some_and(|key| {
-                            reserved.contains(&key) || !skill_allowed(&branch.action.skill)
+                            reserved.contains(&key)
+                                || (!branch.action.input && !skill_allowed(&branch.action.skill))
                         })
                         || movement_matches(branch.action.movement, self.movement) != Match::Yes
                         || branch.evaluate(|condition| observation.read(condition)) != Match::Yes
@@ -171,10 +267,17 @@ impl RuleRuntime {
                             return None;
                         }
                         ActionRequest::flask(slot, key)
+                    } else if branch.action.input {
+                        ActionRequest::input(key?)
                     } else {
                         let key = key?;
                         if observation.readiness(&branch.action.skill)
                             != Some(SkillReadiness::Usable)
+                        {
+                            return None;
+                        }
+                        if branch.action.hold
+                            && observation.channelled(&branch.action.skill) != Some(true)
                         {
                             return None;
                         }
@@ -187,7 +290,7 @@ impl RuleRuntime {
             return Ok(None);
         };
         let result =
-            dispatch(process, action, || {
+            dispatch_rule(process, action, branch.action.hold, || {
                 let vitals = session.poe1_verify_vitals(process)?;
                 if vitals.health.current <= 0 || session.poe1_chat_active(process)? {
                     return Ok(None);
@@ -198,11 +301,15 @@ impl RuleRuntime {
                 }
                 let active = match action.kind {
                     ActionKind::Flask { slot } => effects.slots_active[slot],
-                    ActionKind::Skill => false,
+                    ActionKind::Skill | ActionKind::Input => false,
                 };
                 let mut fresh = Observation::new(game, process, session, vitals, area);
+                fresh.input = input
+                    .as_ref()
+                    .and_then(|frame| self.input.as_ref()?.refresh(frame));
                 fresh.effects = Some(Some(effects));
-                if branch.evaluate(|condition| fresh.read(condition)) != Match::Yes
+                if (branch.action.hold && fresh.channelled(&branch.action.skill) != Some(true))
+                    || branch.evaluate(|condition| fresh.read(condition)) != Match::Yes
                     || (action.kind == ActionKind::Skill
                         && fresh.readiness(&branch.action.skill) != Some(SkillReadiness::Usable))
                 {
@@ -223,6 +330,9 @@ impl RuleRuntime {
                     return Ok(None);
                 }
                 fresh.vitals = final_vitals;
+                fresh.input = input
+                    .as_ref()
+                    .and_then(|frame| self.input.as_ref()?.refresh(frame));
                 if branch.evaluate(|condition| fresh.read(condition)) != Match::Yes {
                     return Ok(None);
                 }
@@ -253,9 +363,20 @@ impl RuleRuntime {
             Dispatch::Skipped => Ok(None),
             Dispatch::Sent {
                 sent_at,
-                validated: (vitals, flasks),
+                validated: ((vitals, flasks), held),
             } => {
                 self.last_dispatch.insert(id, sent_at);
+                if let Some(held) = held {
+                    self.channel = Some(channel::Channel::new(
+                        id,
+                        branch.clone(),
+                        action.binding,
+                        area.clone(),
+                        None,
+                        held,
+                        input.as_ref(),
+                    ));
+                }
                 println!("Rule {name} -> {}", action.binding.label());
                 if let (ActionKind::Flask { slot }, Some(flasks)) = (action.kind, flasks) {
                     let flask = flasks.slots[slot].as_ref().expect("validated flask");
@@ -268,6 +389,9 @@ impl RuleRuntime {
                         kind: flask.flask_type,
                     }))
                 } else {
+                    if action.kind == ActionKind::Input {
+                        return Ok(Some(RuleDispatch::Input));
+                    }
                     Ok(Some(RuleDispatch::Skill {
                         name: branch.action.skill.clone(),
                         sent_at,
@@ -290,6 +414,7 @@ impl RuleRuntime {
         if !self.active() {
             return Ok(());
         }
+        self.resume_input();
         let poe2::bindings::GameBindings::Keyboard {
             life,
             mana,
@@ -300,7 +425,9 @@ impl RuleRuntime {
             return Ok(());
         };
         let flask_keys = [*life, *mana];
+        let input = self.input_frame.clone();
         let mut sample = Observation::new(Game::Poe2, process, session, vitals, area);
+        sample.input = input.clone();
         let candidate = self
             .settings
             .rules
@@ -329,10 +456,17 @@ impl RuleRuntime {
                                 return None;
                             }
                             ActionRequest::flask(slot, key)
+                        } else if branch.action.input {
+                            ActionRequest::input(key?)
                         } else {
                             ActionRequest::skill(key?)
                         };
                         if branch.evaluate(|condition| sample.read(condition)) != Match::Yes {
+                            return None;
+                        }
+                        if branch.action.hold
+                            && sample.channelled(&branch.action.skill) != Some(true)
+                        {
                             return None;
                         }
                         if action.kind == ActionKind::Skill {
@@ -349,7 +483,7 @@ impl RuleRuntime {
         let Some((id, name, branch, action)) = candidate else {
             return Ok(());
         };
-        let result = dispatch(process, action, || {
+        let result = dispatch_rule(process, action, branch.action.hold, || {
             let probe = session.poe2_probe()?;
             let fresh_vitals = poe2::sample_vitals(process, probe)?;
             if fresh_vitals.health.current <= 0
@@ -367,6 +501,9 @@ impl RuleRuntime {
                 return Ok(None);
             }
             let mut fresh = Observation::new(Game::Poe2, process, session, fresh_vitals, area);
+            fresh.input = input
+                .as_ref()
+                .and_then(|frame| self.input.as_ref()?.refresh(frame));
             fresh.poe2.effects = Some(Some(effects));
             if branch.evaluate(|condition| fresh.read(condition)) != Match::Yes {
                 return Ok(None);
@@ -379,7 +516,7 @@ impl RuleRuntime {
                     };
                     Some(weapon_set)
                 }
-                ActionKind::Flask { .. } => None,
+                ActionKind::Flask { .. } | ActionKind::Input => None,
             };
             let probe = fresh.session.poe2_probe()?;
             if branch.action.movement.enabled {
@@ -408,6 +545,9 @@ impl RuleRuntime {
             }
             fresh.vitals = final_vitals;
             fresh.poe2.refresh_action();
+            fresh.input = input
+                .as_ref()
+                .and_then(|frame| self.input.as_ref()?.refresh(frame));
             if branch.evaluate(|condition| fresh.read(condition)) != Match::Yes {
                 return Ok(None);
             }
@@ -418,11 +558,22 @@ impl RuleRuntime {
                             == Some(SkillReadiness::Usable)
                     })
                 }
+                ActionKind::Input => true,
                 ActionKind::Flask { slot } => {
                     flasks.verify(process, fresh.session.poe2_probe()?, slot, final_vitals)?
                 }
             };
-            Ok(ready.then_some(()))
+            let channelled =
+                !branch.action.hold || fresh.channelled(&branch.action.skill) == Some(true);
+            let position = if branch.action.hold && branch.action.movement.enabled {
+                Some(poe2::movement::position(
+                    process,
+                    fresh.session.poe2_probe()?,
+                )?)
+            } else {
+                None
+            };
+            Ok((ready && channelled).then_some((weapon_set, position)))
         });
         if let ActionKind::Flask { slot } = action.kind {
             if matches!(
@@ -435,7 +586,25 @@ impl RuleRuntime {
         if matches!(result, Err(DispatchError::Input(_))) {
             self.last_dispatch.insert(id, Instant::now());
         }
-        if let Dispatch::Sent { sent_at, .. } = result? {
+        if let Dispatch::Sent {
+            sent_at,
+            validated: ((weapon_set, position), held),
+        } = result?
+        {
+            if let Some(held) = held {
+                self.channel = Some(
+                    channel::Channel::new(
+                        id,
+                        branch.clone(),
+                        action.binding,
+                        area.clone(),
+                        weapon_set,
+                        held,
+                        input.as_ref(),
+                    )
+                    .with_position(position),
+                );
+            }
             self.last_dispatch.insert(id, sent_at);
             println!("Rule {name} -> {}", action.binding.label());
         }
@@ -508,6 +677,7 @@ pub(crate) struct Poe2RuleTick<'a> {
 }
 
 pub(crate) enum RuleDispatch {
+    Input,
     Skill { name: String, sent_at: Instant },
     Flask { slot: usize, kind: FlaskType },
 }
@@ -556,6 +726,7 @@ impl From<poe2::entities::Owned> for OwnedReading {
 }
 
 pub(crate) struct Observation<'a> {
+    input: Option<InputFrame>,
     game: Game,
     process: &'a Process,
     session: &'a mut GameSession,
@@ -566,6 +737,7 @@ pub(crate) struct Observation<'a> {
     stack_stats: Option<Option<BTreeMap<u32, i32>>>,
     nearby: Option<Option<NearbyReading>>,
     nearby_error: Option<String>,
+    enemy_buffs: BTreeMap<(u16, u8), Result<EnemyBuffs, String>>,
     owned_count: Option<Option<usize>>,
     entity_buff_read: OwnedBuffRead,
     owned_buffs: Option<Option<OwnedReading>>,
@@ -576,6 +748,30 @@ pub(crate) struct Observation<'a> {
 }
 
 impl<'a> Observation<'a> {
+    fn channelled(&mut self, id: &str) -> Option<bool> {
+        match self.game {
+            Game::Poe1 => {
+                let entries = self
+                    .session
+                    .poe1_deployment_skills(self.process, true)
+                    .ok()?;
+                let mut entries = entries
+                    .iter()
+                    .filter(|skill| skill.name.eq_ignore_ascii_case(id));
+                let first = entries.next()?;
+                entries
+                    .next()
+                    .is_none()
+                    .then_some(first.tags.as_ref()?.channelled)
+            }
+            Game::Poe2 => {
+                self.poe2_skills()?;
+                let skill = self.poe2.skills.as_ref()?.as_ref()?.find(id).ok()??;
+                self.session.poe2_channelled(self.process, skill).ok()
+            }
+        }
+    }
+
     pub(crate) fn new(
         game: Game,
         process: &'a Process,
@@ -584,6 +780,7 @@ impl<'a> Observation<'a> {
         area: &'a AreaInfo,
     ) -> Self {
         Self {
+            input: None,
             game,
             process,
             session,
@@ -594,6 +791,7 @@ impl<'a> Observation<'a> {
             stack_stats: None,
             nearby: None,
             nearby_error: None,
+            enemy_buffs: BTreeMap::new(),
             owned_count: None,
             entity_buff_read: OwnedBuffRead::Names,
             owned_buffs: None,
@@ -602,6 +800,48 @@ impl<'a> Observation<'a> {
             deployment_buffs: BTreeMap::new(),
             skills: None,
         }
+    }
+
+    fn nearby(&mut self) -> Option<&NearbyReading> {
+        if self.nearby.is_none() {
+            let reading = match self.game {
+                Game::Poe1 => self
+                    .session
+                    .poe1_nearby(self.process)
+                    .map(NearbyReading::Poe1),
+                Game::Poe2 => self
+                    .session
+                    .poe2_probe()
+                    .and_then(|probe| poe2::entities::nearby(self.process, probe))
+                    .map(NearbyReading::Poe2),
+            };
+            self.nearby = Some(match reading {
+                Ok(snapshot) => Some(snapshot),
+                Err(error) => {
+                    self.nearby_error = Some(error.to_string());
+                    None
+                }
+            });
+        }
+        self.nearby.as_ref()?.as_ref()
+    }
+
+    fn enemy_buffs(&mut self, radius: u16, rarity: u8) -> Option<&EnemyBuffs> {
+        if self.game == Game::Poe2 {
+            return match self.nearby()? {
+                NearbyReading::Poe2(snapshot) => Some(&snapshot.buffs),
+                _ => None,
+            };
+        }
+        self.enemy_buffs
+            .entry((radius, rarity))
+            .or_insert_with(|| {
+                self.session
+                    .poe1_enemy_buffs(self.process, radius, rarity)
+                    .map_err(|error| error.to_string())
+            })
+            .as_ref()
+            .ok()
     }
 
     fn effects(&mut self) -> Option<&EffectsSnapshot> {
@@ -869,6 +1109,7 @@ impl<'a> Observation<'a> {
         }
         let boolean = |value: bool| Some(f64::from(u8::from(value)));
         match field {
+            Field::Input => self.input.as_ref()?.read(condition.input.as_ref()?),
             Field::Life
             | Field::Mana
             | Field::Shield
@@ -927,6 +1168,12 @@ impl<'a> Observation<'a> {
                 }
             },
             Field::Rage => self.poe2_resource("rage").map(f64::from),
+            Field::Darkness => self
+                .poe2
+                .darkness(self.process, self.session)
+                .as_ref()
+                .ok()
+                .map(|counter| f64::from(counter.current)),
             Field::BuffStacks => match self.game {
                 Game::Poe1 => self.buff_stacks(&condition.id, &condition.source_skill),
                 Game::Poe2 => self.poe2_stacks(&condition.id, &condition.source_skill),
@@ -951,27 +1198,15 @@ impl<'a> Observation<'a> {
             }
             .map(f64::from),
             Field::NearbyEnemies | Field::NearbyCorpses => {
-                if self.nearby.is_none() {
-                    let reading = match self.game {
-                        Game::Poe1 => self
-                            .session
-                            .poe1_nearby(self.process)
-                            .map(NearbyReading::Poe1),
-                        Game::Poe2 => self
-                            .session
-                            .poe2_probe()
-                            .and_then(|probe| poe2::entities::nearby(self.process, probe))
-                            .map(NearbyReading::Poe2),
-                    };
-                    self.nearby = Some(match reading {
-                        Ok(snapshot) => Some(snapshot),
-                        Err(error) => {
-                            self.nearby_error = Some(error.to_string());
-                            None
-                        }
-                    });
+                if field == Field::NearbyEnemies && condition.enemy_buff.enabled {
+                    return self
+                        .enemy_buffs(condition.radius, condition.rarity)
+                        .map(|buffs| {
+                            buffs.count(condition.radius, condition.rarity, &condition.enemy_buff)
+                                as f64
+                        });
                 }
-                let snapshot = self.nearby.as_ref()?.as_ref()?;
+                let snapshot = self.nearby()?;
                 let radius = f32::from(condition.radius);
                 let count = match (snapshot, field) {
                     (NearbyReading::Poe1(snapshot), Field::NearbyEnemies) => snapshot
@@ -1194,6 +1429,7 @@ pub enum InspectionRequest {
     Flasks,
     Buffs,
     StackableBuffs,
+    EnemyBuffs,
     EntityBuffs,
     EntitySkills,
     BuffSkills,
@@ -1232,6 +1468,7 @@ pub enum RuleInspection {
         conditions: Vec<Vec<Option<f64>>>,
         outcome: Match,
         readiness: Option<SkillReadiness>,
+        channelled: Option<bool>,
         movement: Option<MovementInspection>,
         flask: Option<FlaskInspection>,
         deployments: Option<String>,
@@ -1247,7 +1484,10 @@ pub enum RuleInspection {
         hotbar: Vec<String>,
     },
     Flasks(Option<Vec<String>>),
-    SkillBinding(Option<KeyBinding>),
+    SkillBinding {
+        binding: Option<KeyBinding>,
+        channelled: Option<bool>,
+    },
 }
 
 #[derive(Debug)]
@@ -1407,6 +1647,17 @@ pub(crate) fn inspect(
     branch: &Branch,
     request: InspectionRequest,
 ) -> io::Result<RuleInspection> {
+    inspect_with_input(game, process, session, branch, request, None)
+}
+
+pub(crate) fn inspect_with_input(
+    game: Game,
+    process: &Process,
+    session: &mut GameSession,
+    branch: &Branch,
+    request: InspectionRequest,
+    input: Option<(InputFrame, Duration)>,
+) -> io::Result<RuleInspection> {
     session.refresh(process)?;
     let vitals = session.vitals(process)?;
     let area = match game {
@@ -1414,10 +1665,14 @@ pub(crate) fn inspect(
         Game::Poe2 => crate::poe2::area::resolve_area_info(process, session.poe2_probe()?)?,
     };
     let mut sample = Observation::new(game, process, session, vitals, &area);
+    sample.input = input
+        .as_ref()
+        .filter(|(_, age)| age.is_zero())
+        .map(|(frame, _)| frame.clone());
     match request {
         InspectionRequest::SkillBinding => {
             let binding = (|| {
-                if game != Game::Poe2 || branch.action.flask_slot.is_some() {
+                if game != Game::Poe2 || branch.action.input || branch.action.flask_slot.is_some() {
                     return None;
                 }
                 let manager = poe2::bindings::BindingManager::load().ok()?;
@@ -1426,7 +1681,10 @@ pub(crate) fn inspect(
                     poe2::hotbar::Hotbar::read(process, sample.session.poe2_probe().ok()?).ok()?;
                 bar.suggested_key(sample.poe2_skills()?, &branch.action.skill, keys)
             })();
-            return Ok(RuleInspection::SkillBinding(binding));
+            return Ok(RuleInspection::SkillBinding {
+                binding,
+                channelled: sample.channelled(&branch.action.skill),
+            });
         }
         InspectionRequest::Flasks => {
             let labels = match game {
@@ -1446,6 +1704,18 @@ pub(crate) fn inspect(
             return Ok(RuleInspection::Flasks(labels));
         }
         InspectionRequest::Buffs => return Ok(RuleInspection::Buffs(sample.buff_names())),
+        InspectionRequest::EnemyBuffs => {
+            let condition = branch
+                .groups
+                .iter()
+                .flat_map(|group| &group.conditions)
+                .find(|condition| condition.field == Field::NearbyEnemies);
+            return Ok(RuleInspection::Buffs(condition.and_then(|condition| {
+                sample
+                    .enemy_buffs(condition.radius, condition.rarity)
+                    .map(|buffs| buffs.names(condition.radius, condition.rarity))
+            })));
+        }
         InspectionRequest::StackableBuffs => {
             return Ok(RuleInspection::Buffs(match game {
                 Game::Poe1 => sample
@@ -1559,7 +1829,7 @@ pub(crate) fn inspect(
         .action
         .flask_slot
         .map(|slot| inspect_flask(game, process, &mut sample, slot));
-    let readiness = if flask.is_none() {
+    let readiness = if !branch.action.input && flask.is_none() {
         sample.readiness(&branch.action.skill)
     } else {
         None
@@ -1630,31 +1900,33 @@ pub(crate) fn inspect(
         format!("{}\nDeployments · {counts}", sources.join(" · "))
     });
     let mut skill_key = None;
-    let skill_bar = (game == Game::Poe2 && branch.action.flask_slot.is_none()).then(|| {
-        let _ = sample.poe2_skills();
-        let read = sample.session.poe2_probe().and_then(|probe| {
-            let skills = sample
-                .poe2
-                .skills
-                .as_ref()
-                .and_then(Option::as_ref)
-                .ok_or_else(|| io::Error::other("PoE2 Actor skill list unavailable"))?;
-            let hotbar = poe2::hotbar::Hotbar::read(process, probe)?;
-            let manager = poe2::bindings::BindingManager::load().ok();
-            let keys = manager
-                .as_ref()
-                .and_then(|bindings| bindings.current().skill_keys());
-            skill_key =
-                keys.map(|keys| SkillKeyInspection {
-                    matches: branch.action.binding().ok().flatten().is_some_and(|key| {
-                        hotbar.matches_key(skills, &branch.action.skill, keys, key)
-                    }),
-                    suggested: hotbar.suggested_key(skills, &branch.action.skill, keys),
+    let skill_bar =
+        (game == Game::Poe2 && !branch.action.input && branch.action.flask_slot.is_none()).then(
+            || {
+                let _ = sample.poe2_skills();
+                let read = sample.session.poe2_probe().and_then(|probe| {
+                    let skills = sample
+                        .poe2
+                        .skills
+                        .as_ref()
+                        .and_then(Option::as_ref)
+                        .ok_or_else(|| io::Error::other("PoE2 Actor skill list unavailable"))?;
+                    let hotbar = poe2::hotbar::Hotbar::read(process, probe)?;
+                    let manager = poe2::bindings::BindingManager::load().ok();
+                    let keys = manager
+                        .as_ref()
+                        .and_then(|bindings| bindings.current().skill_keys());
+                    skill_key = keys.map(|keys| SkillKeyInspection {
+                        matches: branch.action.binding().ok().flatten().is_some_and(|key| {
+                            hotbar.matches_key(skills, &branch.action.skill, keys, key)
+                        }),
+                        suggested: hotbar.suggested_key(skills, &branch.action.skill, keys),
+                    });
+                    Ok(hotbar.report(skills, keys))
                 });
-            Ok(hotbar.report(skills, keys))
-        });
-        read.unwrap_or_else(|error| format!("Skill Bar · {error}"))
-    });
+                read.unwrap_or_else(|error| format!("Skill Bar · {error}"))
+            },
+        );
     let nearby = if game == Game::Poe2 {
         sample.nearby.as_ref().map(|reading| {
             if let Some(NearbyReading::Poe2(reading)) = reading {
@@ -1672,14 +1944,52 @@ pub(crate) fn inspect(
     } else {
         None
     };
+    let channelled = (!branch.action.input && branch.action.flask_slot.is_none())
+        .then(|| sample.channelled(&branch.action.skill))
+        .flatten();
     Ok(RuleInspection::DryRun {
         conditions,
         outcome,
         readiness,
+        channelled,
         movement,
         flask,
         deployments,
-        counters: counter_details(branch, &mut sample),
+        counters: {
+            let mut sections: Vec<_> = counter_details(branch, &mut sample).into_iter().collect();
+            for ((radius, rarity), reading) in &sample.enemy_buffs {
+                if let Err(error) = reading {
+                    sections.push(format!(
+                        "Enemy Buffs · Within {radius} · Rarity {rarity}+ · {error}"
+                    ));
+                }
+            }
+            let inputs: Vec<_> = branch
+                .groups
+                .iter()
+                .flat_map(|group| &group.conditions)
+                .filter(|condition| condition.field == Field::Input)
+                .filter_map(|condition| condition.input.as_ref())
+                .collect();
+            if !inputs.is_empty() {
+                let context = input.as_ref().map_or_else(|| "No gameplay input captured".into(), |(_, age)| if age.is_zero() { "Current gameplay input".into() } else { format!("Last gameplay sample · {} ms ago · current input unavailable while game is unfocused", age.as_millis()) });
+                let lines: Vec<_> = inputs
+                    .iter()
+                    .map(|condition| {
+                        format!(
+                            "{} · {}",
+                            condition.label(),
+                            input.as_ref().map_or_else(
+                                || "Unavailable".into(),
+                                |(frame, _)| frame.describe(condition)
+                            )
+                        )
+                    })
+                    .collect();
+                sections.push(format!("Input · {context}\n{}", lines.join("\n")));
+            }
+            (!sections.is_empty()).then(|| sections.join("\n\n"))
+        },
         skill_bar,
         skill_key,
         nearby,
@@ -1731,7 +2041,10 @@ fn counter_details(branch: &Branch, sample: &mut Observation<'_>) -> Option<Stri
         let mut requested_buffs = false;
         let mut diagnostic_skills = BTreeSet::new();
         let mut diagnostic_combos = BTreeSet::new();
-        if branch.action.flask_slot.is_none() && !branch.action.skill.is_empty() {
+        if !branch.action.input
+            && branch.action.flask_slot.is_none()
+            && !branch.action.skill.is_empty()
+        {
             diagnostic_skills.insert(branch.action.skill.as_str());
         }
         for condition in branch.groups.iter().flat_map(|group| &group.conditions) {
@@ -1767,6 +2080,13 @@ fn counter_details(branch: &Branch, sample: &mut Observation<'_>) -> Option<Stri
                     None => "unavailable · Skill is missing or ambiguous".into(),
                 };
                 observed.insert(format!("{} · Monster Power {reading}", condition.id));
+            }
+            if condition.field == Field::Darkness {
+                let reading = match sample.poe2.darkness(sample.process, sample.session) {
+                    Ok(counter) => format!("Darkness · {}/{}", counter.current, counter.maximum),
+                    Err(error) => format!("Darkness · unavailable · {error}"),
+                };
+                observed.insert(reading);
             }
             if condition.field == Field::Rage || condition.field == Field::BuffStacks {
                 let id = if condition.field == Field::Rage {

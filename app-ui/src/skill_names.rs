@@ -38,6 +38,12 @@ pub(super) fn display(game: Game, id: &str) -> (Cow<'_, str>, i32) {
     let key = match (game, key.as_str()) {
         (Game::Poe2, "runicfortress" | "runicfortressplayer") => "refutationplayer",
         (Game::Poe2, "ceaselessrage" | "ceaselessrageplayer") => "eternalrageplayer",
+        (Game::Poe2, "galvanicshardsammo" | "galvanicshardsammoplayer") => {
+            "shockburstshardsammoplayer"
+        }
+        (Game::Poe2, "shockburstroundsammo" | "shockburstroundsammoplayer") => {
+            "galvanicroundsammoplayer"
+        }
         _ => key.as_str(),
     };
     let metadata = catalog.get(key).or_else(|| {
@@ -122,9 +128,34 @@ mod tests {
         for (action, grant, name) in [
             ("RunicFortress", "RefutationPlayer", "Refutation"),
             ("CeaselessRage", "EternalRagePlayer", "Eternal Rage"),
+            (
+                "GalvanicShardsAmmoPlayer",
+                "ShockburstShardsAmmoPlayer",
+                "Shockburst Shards",
+            ),
+            (
+                "ShockburstRoundsAmmoPlayer",
+                "GalvanicRoundsAmmoPlayer",
+                "Galvanic Rounds",
+            ),
         ] {
             assert_eq!(display(Game::Poe2, action), display(Game::Poe2, grant));
             assert_eq!(display(Game::Poe2, grant).0, name);
         }
+    }
+
+    #[test]
+    fn poe2_new_trap_skills_use_catalog_names() {
+        for (id, name, color) in [
+            ("ShrapnelTrapThrowPlayer", "Shrapnel Trap", 4),
+            ("PoisonTrapThrowPlayer", "Poison Trap", 0),
+            ("FreezingTrapThrowPlayer", "Freezing Trap", 0),
+        ] {
+            assert_eq!(display(Game::Poe2, id), (Cow::Borrowed(name), color));
+        }
+        assert_eq!(
+            display(Game::Poe2, "SupportPoisonSpores"),
+            ("Poison Spores".into(), 4)
+        );
     }
 }

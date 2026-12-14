@@ -17,6 +17,7 @@ pub(crate) struct Observations {
     pub(crate) skills: Option<Option<poe2::skills::Skills>>,
     pub(crate) hotbar: Option<Option<poe2::hotbar::Hotbar>>,
     pub(crate) stats: Option<Option<poe2::stats::ResourceStats>>,
+    darkness: Option<Result<poe2::stats::Darkness, String>>,
     pub(crate) requirements:
         BTreeMap<String, Result<poe2::requirements::SkillRequirements, String>>,
     pub(crate) ammo: Option<Option<poe2::ammo::Ammunition>>,
@@ -352,6 +353,17 @@ impl Observations {
             .get_or_insert_with(|| poe2::stats::read(process, session.poe2_probe().ok()?).ok())
             .as_ref()?;
         poe2::stats::resource_value(stats, name)
+    }
+
+    pub(crate) fn darkness(
+        &mut self,
+        process: &Process,
+        session: &mut GameSession,
+    ) -> &Result<poe2::stats::Darkness, String> {
+        self.darkness.get_or_insert_with(|| {
+            let probe = session.poe2_probe().map_err(|error| error.to_string())?;
+            poe2::stats::darkness(process, probe).map_err(|error| error.to_string())
+        })
     }
 
     pub(crate) fn stacks(

@@ -9,6 +9,8 @@ use super::offsets::skills::*;
 use super::reader::with_player;
 use super::Probe;
 
+pub(crate) mod channeling;
+
 pub(crate) struct Skill {
     pub name: String,
     granted_id: Option<String>,

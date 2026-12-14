@@ -26,10 +26,11 @@ pub(crate) struct DeploymentSkill {
     pub tags: Option<SkillTags>,
 }
 
-#[derive(Default)]
+#[derive(Clone, Copy, Default)]
 pub(crate) struct SkillTags {
     pub creates_entity: bool,
     pub warcry: bool,
+    pub channelled: bool,
 }
 
 impl DeploymentSkill {
@@ -153,6 +154,7 @@ pub struct SkillCache {
     actor: Option<usize>,
     names: HashMap<usize, String>,
     deployment_rows: HashMap<usize, usize>,
+    tags: HashMap<usize, SkillTags>,
 }
 
 struct SkillMatches<K> {
@@ -231,6 +233,7 @@ impl SkillCache {
         self.actor = None;
         self.names.clear();
         self.deployment_rows.clear();
+        self.tags.clear();
     }
 
     /// Presentation only. A detected skill is present even when the game
@@ -447,6 +450,7 @@ impl SkillCache {
         }
         if self.deployment_rows.len() + skills.len() > MAX_NAMES {
             self.deployment_rows.clear();
+            self.tags.clear();
         }
         Ok(skills
             .into_iter()
@@ -458,7 +462,13 @@ impl SkillCache {
                     self.deployment_rows.insert(row, active_row);
                     Some(active_row)
                 });
-                let tags = active_row.and_then(|row| read_skill_tags(process, row).ok());
+                let tags = active_row.and_then(|row| {
+                    self.tags.get(&row).copied().or_else(|| {
+                        let tags = read_skill_tags(process, row).ok()?;
+                        self.tags.insert(row, tags);
+                        Some(tags)
+                    })
+                });
                 DeploymentSkill::new(name, id, tags)
             })
             .collect())
@@ -561,6 +571,7 @@ fn read_skill_tags(process: &Process, row: usize) -> io::Result<SkillTags> {
         tags.creates_entity |=
             name.eq_ignore_ascii_case("CreatesMinion") || name.eq_ignore_ascii_case("SummonsTotem");
         tags.warcry |= name.eq_ignore_ascii_case("Warcry");
+        tags.channelled |= name.eq_ignore_ascii_case("Channel");
     }
     Ok(tags)
 }

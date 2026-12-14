@@ -123,6 +123,8 @@ pub(super) mod metadata {
     ];
     pub const GRANTED_EFFECT_LEVEL_ROW_STRIDE: usize = 0x78;
     pub const GRANTED_EFFECT_ROW_STRIDE: usize = 0x12A;
+    pub const GRANTED_EFFECT_ACTIVE_SKILL: usize = 0x50;
+    pub const ACTIVE_SKILL_TYPES: usize = 0x40;
     pub const GRANTED_EFFECT_ANIMATION: usize = 0x72;
     pub const GRANTED_EFFECT_MINION_TYPE: usize = 0x10E;
     pub const BUCKETS: usize = 16;

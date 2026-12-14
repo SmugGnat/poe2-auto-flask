@@ -8,6 +8,7 @@ use super::Probe;
 
 pub struct Adapter {
     probe: Probe,
+    channeling: super::skills::channeling::Cache,
     hotbar_block_offset: crate::discovery_cache::DiscoveryCache<usize>,
 }
 
@@ -15,8 +16,17 @@ impl Adapter {
     pub fn probe(process: &Process) -> io::Result<Self> {
         Ok(Self {
             probe: super::probe(process)?,
+            channeling: Default::default(),
             hotbar_block_offset: Default::default(),
         })
+    }
+
+    pub(crate) fn channelled(
+        &mut self,
+        process: &Process,
+        skill: &super::skills::Skill,
+    ) -> io::Result<bool> {
+        self.channeling.read(process, skill)
     }
 
     pub fn current_probe(&self) -> &Probe {

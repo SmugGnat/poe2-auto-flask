@@ -79,6 +79,44 @@ fn losing_focus_during_validation_prevents_input() {
 }
 
 #[test]
+fn generic_input_obeys_the_same_dispatch_gates_and_validation() {
+    let binding = KeyBinding::parse_input("Mouse 5").unwrap();
+    for allowed in [false, true] {
+        let result = dispatch_with(
+            ActionRequest::input(binding),
+            || allowed,
+            || Ok(None::<()>),
+            |_| panic!("denied input must not send"),
+        )
+        .unwrap();
+        assert!(matches!(result, Dispatch::Skipped));
+    }
+    let checks = Cell::new(0);
+    let result = dispatch_with(
+        ActionRequest::input(binding),
+        || {
+            checks.set(checks.get() + 1);
+            checks.get() == 1
+        },
+        || Ok(Some(())),
+        |_| panic!("focus changed"),
+    )
+    .unwrap();
+    assert!(matches!(result, Dispatch::Skipped));
+    let result = dispatch_with(
+        ActionRequest::input(binding),
+        || true,
+        || Ok(Some(())),
+        |key| {
+            assert_eq!(key, binding);
+            Ok(())
+        },
+    )
+    .unwrap();
+    assert!(matches!(result, Dispatch::Sent { .. }));
+}
+
+#[test]
 fn validation_failure_is_distinct_from_input_failure() {
     let result = dispatch_with(
         ActionRequest::flask(0, key()),

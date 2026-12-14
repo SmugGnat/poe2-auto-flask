@@ -161,6 +161,32 @@ pub(super) fn debug_rage(process: &Process, probe: &Probe) -> io::Result<String>
     ))
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Darkness {
+    pub(crate) current: u16,
+    pub(crate) maximum: u16,
+}
+
+pub(crate) fn darkness(process: &Process, probe: &Probe) -> io::Result<Darkness> {
+    with_player(process, probe, || {
+        let keys = probe.data.darkness(process, probe.local_player)?;
+        darkness_counter(entity_values(process, probe.local_player, keys)?)
+    })
+}
+
+fn darkness_counter([current, maximum, full]: [i32; 3]) -> io::Result<Darkness> {
+    let invalid_counter = || invalid("PoE2 Darkness counters are unavailable or inconsistent");
+    let current = u16::try_from(current).map_err(|_| invalid_counter())?;
+    let maximum = u16::try_from(maximum).map_err(|_| invalid_counter())?;
+    if current > maximum || !(0..=1).contains(&full) || (full == 1 && maximum == 0) {
+        return Err(invalid_counter());
+    }
+    Ok(Darkness {
+        current: if full == 1 { maximum } else { current },
+        maximum,
+    })
+}
+
 pub(super) fn skill_values<const N: usize>(
     process: &Process,
     address: usize,
@@ -358,5 +384,39 @@ mod tests {
         assert_eq!(resource_value(&stats, "rage"), Some(45));
         stats[6] = Some(0);
         assert_eq!(resource_value(&stats, "rage"), Some(0));
+    }
+
+    #[test]
+    fn darkness_uses_the_character_maximum_and_preserves_real_zero() {
+        assert_eq!(
+            darkness_counter([10, 30, 0]).unwrap(),
+            Darkness {
+                current: 10,
+                maximum: 30
+            }
+        );
+        assert_eq!(darkness_counter([0, 30, 0]).unwrap().current, 0);
+        assert_eq!(
+            darkness_counter([35, 45, 0]).unwrap(),
+            Darkness {
+                current: 35,
+                maximum: 45
+            }
+        );
+        assert_eq!(darkness_counter([0, 45, 1]).unwrap().current, 45);
+    }
+
+    #[test]
+    fn darkness_rejects_invalid_and_inconsistent_counters() {
+        for values in [
+            [-1, 30, 0],
+            [31, 30, 0],
+            [10, -1, 0],
+            [10, 30, 2],
+            [0, 0, 1],
+            [0, 65_536, 0],
+        ] {
+            assert!(darkness_counter(values).is_err(), "{values:?}");
+        }
     }
 }

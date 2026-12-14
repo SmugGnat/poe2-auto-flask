@@ -35,6 +35,8 @@ mod diagnostics;
 #[cfg(windows)]
 mod discovery_cache;
 #[cfg(windows)]
+mod enemy_buffs;
+#[cfg(windows)]
 mod engine;
 #[cfg(windows)]
 mod entity;

@@ -6,6 +6,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::config::invalid;
 use crate::game::Game;
+use crate::input::condition::InputCondition;
 use crate::input::{AutomationKey, KeyBinding};
 use crate::poe1::config::skill_binding;
 
@@ -33,12 +34,15 @@ pub enum RuleField {
     Interval,
     MovementDuration,
     Target,
+    EnemyBuff,
     EntitySkill,
     SourceSkill,
     Value,
     Evaluator,
     Radius,
     Rarity,
+    Input,
+    InputDuration,
 }
 
 #[derive(Debug)]
@@ -378,6 +382,7 @@ impl Evaluator {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Field {
+    Input,
     LifePercent,
     ManaPercent,
     ShieldPercent,
@@ -387,6 +392,7 @@ pub enum Field {
     Ward,
     WardPercent,
     Rage,
+    Darkness,
     PlayerBuff,
     BuffCopies,
     BuffSeconds,
@@ -413,6 +419,7 @@ impl Field {
         if matches!(
             self,
             Self::Rage
+                | Self::Darkness
                 | Self::SkillCombo
                 | Self::SkillAmmo
                 | Self::SkillGlory
@@ -426,6 +433,7 @@ impl Field {
             || matches!(
                 self,
                 Self::LifePercent
+                    | Self::Input
                     | Self::ManaPercent
                     | Self::ShieldPercent
                     | Self::Life
@@ -504,6 +512,7 @@ impl Field {
         matches!(
             self,
             Self::PlayerBuff
+                | Self::Input
                 | Self::SkillPresent
                 | Self::SkillReady
                 | Self::AreaName
@@ -519,6 +528,7 @@ impl Field {
             Self::Life | Self::Mana | Self::Shield | Self::Ward => 10_000_000,
             Self::BuffSeconds => 86_400,
             Self::Rage | Self::BuffStacks | Self::ExertedAttacks => i16::MAX as u32,
+            Self::Darkness => u16::MAX as u32,
             Self::SkillUsesRemaining | Self::SkillCombo => 128,
             Self::SkillAmmo | Self::SkillGlory | Self::SkillMonsterPower => u16::MAX as u32,
             Self::OwnedEntityCount => 128,
@@ -542,6 +552,10 @@ pub struct Condition {
     pub source_skill: String,
     pub radius: u16,
     pub rarity: u8,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub input: Option<InputCondition>,
+    #[serde(skip_serializing_if = "EnemyBuffFilter::is_default")]
+    pub enemy_buff: EnemyBuffFilter,
 }
 
 impl Default for Condition {
@@ -555,7 +569,24 @@ impl Default for Condition {
             source_skill: String::new(),
             radius: 60,
             rarity: 0,
+            input: None,
+            enemy_buff: EnemyBuffFilter::default(),
         }
+    }
+}
+
+/// Optional per-enemy filter. Disabling it preserves the chosen ID and state.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct EnemyBuffFilter {
+    pub enabled: bool,
+    pub id: String,
+    pub present: bool,
+}
+
+impl EnemyBuffFilter {
+    pub fn is_default(&self) -> bool {
+        *self == Self::default()
     }
 }
 
@@ -568,6 +599,43 @@ impl Condition {
         }
     }
     fn validate(&self) -> Result<(), (RuleField, String)> {
+        if self.enemy_buff.enabled {
+            if self.field != Field::NearbyEnemies {
+                return Err((
+                    RuleField::EnemyBuff,
+                    "Enemy buffs require Nearby Enemies".into(),
+                ));
+            }
+            if !valid_identifier(&self.enemy_buff.id) {
+                return Err((
+                    RuleField::EnemyBuff,
+                    "Enter a valid enemy buff ID (1–128 letters, numbers, underscores or hyphens)"
+                        .into(),
+                ));
+            }
+        }
+        if self.field == Field::Input {
+            let input = self
+                .input
+                .as_ref()
+                .ok_or((RuleField::Input, "Choose an input".into()))?;
+            KeyBinding::parse_input(&input.key)
+                .map_err(|error| (RuleField::Input, error.to_string()))?;
+            input
+                .validate()
+                .map_err(|error| (RuleField::InputDuration, error.to_string()))?;
+            if self.evaluator != Evaluator::Equal || self.value != 1 {
+                return Err((
+                    RuleField::Evaluator,
+                    "Input states use a positive match".into(),
+                ));
+            }
+        } else if self.input.is_some() {
+            return Err((
+                RuleField::Input,
+                "Input settings require an Input condition".into(),
+            ));
+        }
         if !self.source_skill.is_empty()
             && (self.field != Field::BuffStacks || !valid_identifier(&self.source_skill))
         {
@@ -645,6 +713,10 @@ pub(crate) fn valid_identifier(id: &str) -> bool {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RuleAction {
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub hold: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub input: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub flask_slot: Option<u8>,
     #[serde(default, skip_serializing_if = "String::is_empty")]
@@ -681,6 +753,8 @@ pub enum MovementMode {
 impl Default for RuleAction {
     fn default() -> Self {
         Self {
+            hold: false,
+            input: false,
             flask_slot: None,
             skill: "BloodRage".into(),
             key: "Ctrl+T".into(),
@@ -692,6 +766,9 @@ impl Default for RuleAction {
 
 impl RuleAction {
     pub fn binding(&self) -> io::Result<Option<KeyBinding>> {
+        if self.input {
+            return KeyBinding::parse_input(&self.key).map(Some);
+        }
         if self.flask_slot.is_some() {
             return Ok(None);
         }
@@ -699,13 +776,22 @@ impl RuleAction {
     }
 
     fn validate(&self, game: Game) -> Result<(), (RuleField, String)> {
+        if self.hold && (self.input || self.flask_slot.is_some()) {
+            return Err((
+                RuleField::Skill,
+                "Hold requires a channelling skill action".into(),
+            ));
+        }
+        if self.input && self.flask_slot.is_some() {
+            return Err((RuleField::Flask, "Choose one action type".into()));
+        }
         if self
             .flask_slot
             .is_some_and(|slot| !(1..=MAX_FLASK_SLOT).contains(&slot))
         {
             return Err((RuleField::Flask, "Choose a flask slot from 1 to 5".into()));
         }
-        if self.flask_slot.is_none() && !valid_identifier(&self.skill) {
+        if !self.input && self.flask_slot.is_none() && !valid_identifier(&self.skill) {
             return Err((RuleField::Skill, "Enter the action's exact skill ID".into()));
         }
         let min_interval = match game {

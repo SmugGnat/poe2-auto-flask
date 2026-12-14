@@ -8,6 +8,11 @@ use std::sync::{
 };
 
 use poe2_auto_flask::game::Game;
+use poe2_auto_flask::input::{
+    condition::{InputCondition, InputMode},
+    monitor::InputCapture,
+    KeyBinding,
+};
 use poe2_auto_flask::rule_runtime::{
     check_flask_keys, InspectionRequest, MovementState, OwnedBuffInspection, RuleInspection,
     SkillReadiness, KNOWN_WARCRIES,
@@ -94,7 +99,7 @@ impl Kind {
     }
 }
 
-const KINDS: [Kind; 12] = [
+const KINDS: [Kind; 14] = [
     Kind {
         label: "Life",
         fields: &[Field::LifePercent, Field::Life],
@@ -118,6 +123,11 @@ const KINDS: [Kind; 12] = [
     Kind {
         label: "Rage",
         fields: &[Field::Rage],
+        modes: &[],
+    },
+    Kind {
+        label: "Darkness",
+        fields: &[Field::Darkness],
         modes: &[],
     },
     Kind {
@@ -174,6 +184,11 @@ const KINDS: [Kind; 12] = [
     Kind {
         label: "Exerted Attacks",
         fields: &[Field::ExertedAttacks],
+        modes: &[],
+    },
+    Kind {
+        label: "Input",
+        fields: &[Field::Input],
         modes: &[],
     },
 ];
@@ -380,6 +395,8 @@ pub(super) struct PreviewState {
     revision: AtomicU64,
     hidden: AtomicBool,
     history: Mutex<[CatalogHistory; 2]>,
+    input: Mutex<Option<InputCapture>>,
+    input_suspended: AtomicBool,
 }
 
 impl std::ops::Deref for Preview {
@@ -390,6 +407,15 @@ impl std::ops::Deref for Preview {
 }
 
 impl Preview {
+    pub(super) fn set_input_open(&self, open: bool) {
+        self.input_suspended.store(!open, Ordering::Release);
+        if !open {
+            if let Ok(mut input) = self.input.lock() {
+                *input = None;
+            }
+        }
+    }
+
     pub(super) fn set_visible(&self, visible: bool) {
         self.hidden.store(!visible, Ordering::Release);
         if !visible {
@@ -487,6 +513,46 @@ pub(super) fn refresh(editor: &Editor, ui: &AppWindow) {
     render(editor, ui);
 }
 
+pub(super) fn sync_input_preview(editor: &Editor, ui: &AppWindow) {
+    let preview = &editor.rule_preview;
+    let Ok(mut capture) = preview.input.lock() else {
+        return;
+    };
+    let branch = editor
+        .rule_selection
+        .branch(&editor.edit.config.custom_rules);
+    let pid = editor
+        .backend_status
+        .as_ref()
+        .filter(|status| status.game == Some(editor.game))
+        .and_then(|status| status.process_id);
+    let mut bindings: Vec<_> = branch
+        .into_iter()
+        .flat_map(|branch| &branch.groups)
+        .flat_map(|group| &group.conditions)
+        .filter(|condition| condition.field == Field::Input)
+        .filter_map(|condition| condition.input.as_ref())
+        .filter_map(|input| KeyBinding::parse_input(&input.key).ok())
+        .collect();
+    bindings.sort_unstable();
+    bindings.dedup();
+    if ui.get_page() != 4
+        || preview.input_suspended.load(Ordering::Acquire)
+        || bindings.is_empty()
+        || pid.is_none()
+    {
+        *capture = None;
+        return;
+    }
+    let pid = pid.unwrap();
+    if capture
+        .as_ref()
+        .is_none_or(|capture| !capture.is_healthy() || !capture.matches(pid, &bindings))
+    {
+        *capture = InputCapture::new(pid, bindings).ok();
+    }
+}
+
 fn flask_slots(game: Game) -> ModelRc<SharedString> {
     match game {
         Game::Poe1 => strings((1..=MAX_FLASK_SLOT).map(|number| format!("Flask {number}"))),
@@ -527,6 +593,7 @@ fn evaluator_index(condition: &Condition) -> usize {
 
 fn boolean_labels(field: Field) -> (&'static str, &'static str) {
     match field {
+        Field::Input => ("Matched", "Not Matched"),
         Field::SkillReady => ("Ready", "Not Ready"),
         Field::AreaName | Field::AreaType => ("Is", "Is Not"),
         _ => ("Present", "Absent"),
@@ -542,6 +609,12 @@ fn suffix(field: Field) -> &'static str {
 }
 
 fn condition_label(ui: &AppWindow, game: Game, condition: &Condition) -> String {
+    if condition.field == Field::Input {
+        return condition
+            .input
+            .as_ref()
+            .map_or_else(|| "Input · Choose Input".into(), InputCondition::label);
+    }
     let (kind, mode) = kind_for(condition.field);
     let kind = &KINDS[kind];
     let operator = evaluator_index(condition);
@@ -598,10 +671,27 @@ fn condition_label(ui: &AppWindow, game: Game, condition: &Condition) -> String 
         String::new()
     };
     format!(
-        "{label}{qualifier} {} {}{}{rarity}{range}",
+        "{label}{qualifier} {} {}{}{rarity}{range}{}",
         OPERATORS[operator],
         condition.value,
-        suffix(condition.field)
+        suffix(condition.field),
+        if condition.field == Field::NearbyEnemies && condition.enemy_buff.enabled {
+            format!(
+                " · {} · {}",
+                if condition.enemy_buff.id.is_empty() {
+                    "Choose Enemy Buff"
+                } else {
+                    &condition.enemy_buff.id
+                },
+                if condition.enemy_buff.present {
+                    "Present"
+                } else {
+                    "Absent"
+                }
+            )
+        } else {
+            String::new()
+        }
     )
 }
 
@@ -685,6 +775,10 @@ fn render(editor: &Editor, ui: &AppWindow) {
         panel.skill_gem = gem;
         panel.key = branch.action.key.as_str().into();
         panel.flask_slot = i32::from(branch.action.flask_slot.unwrap_or(0));
+        panel.input_action = branch.action.input;
+        panel.hold = branch.action.hold;
+        panel.channelled =
+            ui.get_rule_channelled() && ui.get_rule_channel_skill() == branch.action.skill;
         let gate = &branch.action.movement;
         panel.movement_mode = match (gate.enabled, gate.mode) {
             (false, _) => 0,
@@ -722,6 +816,29 @@ fn render(editor: &Editor, ui: &AppWindow) {
                     format!("{label} · Unavailable")
                 }
             }));
+            if field == Field::NearbyEnemies {
+                panel.modes = strings(["Count", "Buff"]);
+                panel.mode = i32::from(condition.enemy_buff.enabled);
+            }
+            panel.input_condition = field == Field::Input;
+            if panel.input_condition {
+                let input = condition.input.clone().unwrap_or_default();
+                panel.modes = strings(InputMode::LABELS);
+                panel.mode = InputMode::ALL
+                    .iter()
+                    .position(|mode| *mode == input.mode)
+                    .unwrap_or_default() as i32;
+                panel.input_key = input.key.as_str().into();
+                panel.input_control =
+                    KeyBinding::parse_input(&input.key).is_ok_and(KeyBinding::requires_control);
+                panel.input_duration = input.mode.uses_duration();
+                panel.input_pressed = input.mode == InputMode::Pressed;
+                ui.set_rule_input_duration(if input.duration_ms == 0 {
+                    "".into()
+                } else {
+                    number(input.duration_ms)
+                });
+            }
             panel.wide_mode = field.is_skill() || (editor.game == Game::Poe2 && field.is_buff());
             panel.boolean_field = field.is_boolean();
             let (positive, negative) = boolean_labels(field);
@@ -761,6 +878,9 @@ fn render(editor: &Editor, ui: &AppWindow) {
             panel.is_nearby = field.is_nearby();
             panel.is_enemies = field == Field::NearbyEnemies;
             panel.rarity = i32::from(condition.rarity);
+            panel.enemy_buff_enabled = condition.enemy_buff.enabled;
+            panel.enemy_buff_id = condition.enemy_buff.id.as_str().into();
+            panel.enemy_buff_state = if condition.enemy_buff.present { 0 } else { 1 };
             panel.suffix = suffix(field).into();
             ui.set_rule_value(number(condition.value));
             ui.set_rule_target_id(id.into());
@@ -772,6 +892,7 @@ fn render(editor: &Editor, ui: &AppWindow) {
         }
     }
     ui.set_rule_panel(panel);
+    sync_input_preview(editor, ui);
 }
 
 fn feedback(ui: &AppWindow, message: impl Into<SharedString>, is_error: bool) {
@@ -791,6 +912,8 @@ fn validation_issue(error: &std::io::Error) -> Option<&RuleFieldError> {
 
 fn field_name(field: RuleField) -> &'static str {
     match field {
+        RuleField::Input => "input",
+        RuleField::InputDuration => "input-duration",
         RuleField::Name => "name",
         RuleField::Skill => "skill",
         RuleField::Flask => "flask",
@@ -798,6 +921,7 @@ fn field_name(field: RuleField) -> &'static str {
         RuleField::Interval => "interval",
         RuleField::MovementDuration => "movement-duration",
         RuleField::Target => "target",
+        RuleField::EnemyBuff => "enemy-buff",
         RuleField::EntitySkill => "entity-skill",
         RuleField::SourceSkill => "source-skill",
         RuleField::Value => "value",
@@ -871,6 +995,30 @@ fn awaits_input(editor: &Editor, ui: &AppWindow, issue: &RuleFieldError) -> bool
             .branches
             .get(issue.branch)
             .is_some_and(|branch| branch.action.key.is_empty()),
+        RuleField::Input => issue
+            .condition
+            .and_then(|(group, condition)| {
+                rule.branches
+                    .get(issue.branch)?
+                    .groups
+                    .get(group)?
+                    .conditions
+                    .get(condition)?
+                    .input
+                    .as_ref()
+            })
+            .is_none_or(|input| input.key.is_empty()),
+        RuleField::EnemyBuff => issue
+            .condition
+            .and_then(|(group, condition)| {
+                rule.branches
+                    .get(issue.branch)?
+                    .groups
+                    .get(group)?
+                    .conditions
+                    .get(condition)
+            })
+            .is_some_and(|condition| condition.enemy_buff.id.trim().is_empty()),
         RuleField::Target => issue
             .condition
             .and_then(|(group, condition)| {
@@ -977,6 +1125,7 @@ fn update_field(condition: &mut Condition, field: Field, keep_id: bool) {
         String::new()
     };
     *condition = Condition {
+        input: (field == Field::Input).then(InputCondition::default),
         field,
         evaluator,
         value,
@@ -993,6 +1142,16 @@ fn next_id(draft: &RuleSettings) -> u32 {
 }
 
 pub(super) fn bind(ui: &AppWindow, editor: &Rc<RefCell<Editor>>) {
+    ui.set_input_names(strings(KeyBinding::input_names()));
+    let weak = ui.as_weak();
+    let state = editor.clone();
+    ui.on_rule_page_changed(move || {
+        if let Some(ui) = weak.upgrade() {
+            if let Ok(editor) = state.try_borrow() {
+                sync_input_preview(&editor, &ui);
+            }
+        }
+    });
     ui.global::<RuleCatalog>().on_filter(|entries, query| {
         let query = query.trim().to_ascii_lowercase();
         if query.is_empty() {
@@ -1010,7 +1169,8 @@ pub(super) fn bind(ui: &AppWindow, editor: &Rc<RefCell<Editor>>) {
         let Some(ui) = weak.upgrade() else { return };
         let mut editor = state.borrow_mut();
         let cursor = editor.rule_selection;
-        let find_binding = editor.game == Game::Poe2 && attribute == "skill";
+        let inspect_skill = attribute == "skill";
+        let find_binding = editor.game == Game::Poe2 && inspect_skill;
         let draft = &mut editor.edit.config.custom_rules;
         let mut redraw = false;
         let mut key_owner = None;
@@ -1031,6 +1191,9 @@ pub(super) fn bind(ui: &AppWindow, editor: &Rc<RefCell<Editor>>) {
                         if find_binding && !branch.action.skill.eq_ignore_ascii_case(value.trim()) {
                             branch.action.key.clear();
                         }
+                        branch.action.hold = false;
+                        ui.set_rule_channel_skill("".into());
+                        ui.set_rule_channelled(false);
                         branch.action.skill = value.trim().to_owned();
                         redraw = true;
                     }
@@ -1050,16 +1213,38 @@ pub(super) fn bind(ui: &AppWindow, editor: &Rc<RefCell<Editor>>) {
                     _ => branch.action.interval_ms = value.parse().unwrap_or(u32::MAX),
                 }
             }
-            "id" | "value" | "radius" | "entity-skill" | "source-skill" => {
+            "id" | "value" | "radius" | "enemy-buff" | "entity-skill" | "source-skill"
+            | "input-key" | "input-duration" => {
                 let Some(condition) = cursor.condition_mut(draft) else {
                     return;
                 };
                 match attribute.as_str() {
+                    "input-key" if condition.field == Field::Input => {
+                        condition.input.get_or_insert_with(Default::default).key =
+                            value.to_string();
+                        redraw = true;
+                    }
+                    "input-duration" if condition.field == Field::Input => {
+                        condition
+                            .input
+                            .get_or_insert_with(Default::default)
+                            .duration_ms = if value.is_empty() {
+                            0
+                        } else {
+                            value.parse().unwrap_or(u32::MAX)
+                        };
+                    }
+                    "input-key" | "input-duration" => return,
                     "id" => {
                         condition.id = value.trim().to_owned();
                         condition.field = presentation_field(condition.field);
                         redraw = id_kind(condition.field) != 4;
                     }
+                    "enemy-buff" if condition.field == Field::NearbyEnemies => {
+                        condition.enemy_buff.id = value.trim().to_owned();
+                        redraw = true;
+                    }
+                    "enemy-buff" => return,
                     "value" => condition.value = value.parse().unwrap_or(u32::MAX),
                     "entity-skill" if condition.field.is_owned_entity() => {
                         condition.entity_skill = value.trim().to_owned();
@@ -1083,7 +1268,7 @@ pub(super) fn bind(ui: &AppWindow, editor: &Rc<RefCell<Editor>>) {
             render(&editor, &ui);
         }
         validate(&editor, &ui);
-        if find_binding {
+        if inspect_skill {
             inspect(&ui, &mut editor, InspectionRequest::SkillBinding);
         }
     });
@@ -1137,6 +1322,9 @@ pub(super) fn bind(ui: &AppWindow, editor: &Rc<RefCell<Editor>>) {
         editor.rule_selection = cursor;
         render(&editor, &ui);
         validate(&editor, &ui);
+        if matches!(action.as_str(), "open" | "rename" | "duplicate") {
+            inspect(&ui, &mut editor, InspectionRequest::SkillBinding);
+        }
     });
 
     let weak = ui.as_weak();
@@ -1240,9 +1428,20 @@ pub(super) fn bind(ui: &AppWindow, editor: &Rc<RefCell<Editor>>) {
                     branch.mode = match_mode(index as i32);
                 }
             }
-            "action-type" if index < 2 => {
+            "hold" if index < 2 => {
                 if let Some(branch) = cursor.branch_mut(draft) {
-                    if index == 0 {
+                    branch.action.hold = index == 1
+                        && !branch.action.input
+                        && branch.action.flask_slot.is_none()
+                        && ui.get_rule_channelled()
+                        && ui.get_rule_channel_skill() == branch.action.skill;
+                }
+            }
+            "action-type" if index < 3 => {
+                if let Some(branch) = cursor.branch_mut(draft) {
+                    branch.action.hold = false;
+                    branch.action.input = index == 2;
+                    if index != 1 {
                         branch.action.flask_slot = None;
                     } else {
                         branch.action.flask_slot.get_or_insert(1);
@@ -1284,6 +1483,17 @@ pub(super) fn bind(ui: &AppWindow, editor: &Rc<RefCell<Editor>>) {
                             }
                         }
                     }
+                    "mode" if condition.field == Field::Input => {
+                        let Some(&mode) = InputMode::ALL.get(index) else {
+                            return;
+                        };
+                        let input = condition.input.get_or_insert_with(Default::default);
+                        input.mode = mode;
+                        input.duration_ms = if mode == InputMode::Held { 500 } else { 0 };
+                    }
+                    "mode" if condition.field == Field::NearbyEnemies && index <= 1 => {
+                        condition.enemy_buff.enabled = index == 1;
+                    }
                     "mode" => {
                         let kind = &KINDS[kind_for(condition.field).0];
                         if let Some(&field) = kind.fields.get(index) {
@@ -1306,6 +1516,9 @@ pub(super) fn bind(ui: &AppWindow, editor: &Rc<RefCell<Editor>>) {
                                 condition.value = 1;
                             }
                         }
+                    }
+                    "enemy-buff-state" if condition.field == Field::NearbyEnemies && index <= 1 => {
+                        condition.enemy_buff.present = index == 0
                     }
                     "rarity" if index <= 3 => condition.rarity = index as u8,
                     "area-type" => {
@@ -1332,6 +1545,7 @@ pub(super) fn bind(ui: &AppWindow, editor: &Rc<RefCell<Editor>>) {
             "buffs" => Some(InspectionRequest::Buffs),
             "stackable-buffs" => Some(InspectionRequest::StackableBuffs),
             "entity-buffs" => Some(InspectionRequest::EntityBuffs),
+            "enemy-buffs" => Some(InspectionRequest::EnemyBuffs),
             "entity-skills" => Some(InspectionRequest::EntitySkills),
             "buff-skills" => Some(InspectionRequest::BuffSkills),
             "skills" => Some(InspectionRequest::Skills),
@@ -1526,6 +1740,7 @@ fn set_catalog(
         InspectionRequest::Buffs => ui.set_rule_buffs(entries),
         InspectionRequest::StackableBuffs => ui.set_rule_stackable_buffs(entries),
         InspectionRequest::EntityBuffs => ui.set_rule_entity_buffs(entries),
+        InspectionRequest::EnemyBuffs => ui.set_rule_enemy_buffs(entries),
         InspectionRequest::EntitySkills => ui.set_rule_entity_skills(entries),
         InspectionRequest::BuffSkills => ui.set_rule_buff_skills(entries),
         InspectionRequest::Warcries => ui.set_rule_warcries(entries),
@@ -1540,13 +1755,29 @@ fn set_catalog(
 }
 
 fn inspect(ui: &AppWindow, state: &mut Editor, request: InspectionRequest) {
-    let Some(branch) = state
+    let Some(mut branch) = state
         .rule_selection
         .branch(&state.edit.config.custom_rules)
         .cloned()
     else {
         return;
     };
+    if request == InspectionRequest::EnemyBuffs {
+        let Some(condition) = state.rule_selection.condition.and_then(|index| {
+            branch
+                .groups
+                .get(state.rule_selection.group)?
+                .conditions
+                .get(index)
+                .cloned()
+        }) else {
+            return;
+        };
+        branch.groups = vec![poe2_auto_flask::rules::Group {
+            mode: poe2_auto_flask::rules::MatchMode::All,
+            conditions: vec![condition],
+        }];
+    }
     let game = state.game;
     let find_binding = request == InspectionRequest::SkillBinding;
     let preview = state.rule_preview.clone();
@@ -1597,6 +1828,12 @@ fn inspect(ui: &AppWindow, state: &mut Editor, request: InspectionRequest) {
         }
         return;
     };
+    sync_input_preview(state, ui);
+    let input = preview
+        .input
+        .lock()
+        .ok()
+        .and_then(|capture| capture.as_ref()?.diagnostic());
     preview.invalidate();
     let revision = preview.revision.load(Ordering::Relaxed);
     if request == InspectionRequest::DryRun {
@@ -1608,6 +1845,7 @@ fn inspect(ui: &AppWindow, state: &mut Editor, request: InspectionRequest) {
         branch,
         request,
         revision,
+        input,
         preview: Arc::clone(&preview.state),
         ui: ui.as_weak(),
     });
@@ -1625,10 +1863,21 @@ fn show_result(
     seen: &[String],
 ) {
     match value {
-        Ok(RuleInspection::SkillBinding(Some(key))) => {
-            ui.invoke_rule_edit("key".into(), key.label().into());
+        Ok(RuleInspection::SkillBinding {
+            binding,
+            channelled,
+        }) => {
+            ui.set_rule_channel_skill(branch.action.skill.as_str().into());
+            ui.set_rule_channelled(channelled == Some(true));
+            let mut panel = ui.get_rule_panel();
+            panel.channelled = channelled == Some(true);
+            ui.set_rule_panel(panel);
+            if game == Game::Poe2 {
+                if let Some(key) = binding.filter(|_| branch.action.key.is_empty()) {
+                    ui.invoke_rule_edit("key".into(), key.label().into());
+                }
+            }
         }
-        Ok(RuleInspection::SkillBinding(None)) => {}
         Ok(RuleInspection::Buffs(observed)) => {
             set_catalog(ui, game, request, observed.as_deref(), seen, &[]);
         }
@@ -1642,6 +1891,7 @@ fn show_result(
             conditions,
             outcome,
             readiness,
+            channelled,
             movement,
             flask,
             deployments,
@@ -1651,7 +1901,9 @@ fn show_result(
             nearby,
             entity_buffs,
         }) => {
-            let (mut action, ready) = if let Some(flask) = flask {
+            let (mut action, ready) = if branch.action.input {
+                (format!("Input · {}", branch.action.key), true)
+            } else if let Some(flask) = flask {
                 let mut action = format!("Use {} · {}", flask.label, flask.status);
                 if let Some(binding) = flask.binding {
                     action.push_str(&format!("\nGame binding  {}", binding.label()));
@@ -1695,6 +1947,22 @@ fn show_result(
                     readiness == Some(SkillReadiness::Usable) && key_ready,
                 )
             };
+            ui.set_rule_channel_skill(branch.action.skill.as_str().into());
+            ui.set_rule_channelled(channelled == Some(true));
+            let mut panel = ui.get_rule_panel();
+            panel.channelled = channelled == Some(true);
+            ui.set_rule_panel(panel);
+            if !branch.action.input && branch.action.flask_slot.is_none() && !branch.action.hold {
+                action.push_str("\nInput Mode · Press");
+            }
+            if branch.action.hold {
+                action.push_str(if channelled == Some(true) {
+                    "\nHold · While conditions match · 30s maximum"
+                } else {
+                    "\nHold · Channel detection unavailable or unsupported"
+                });
+            }
+            let ready = ready && (!branch.action.hold || channelled == Some(true));
             let movement_result = movement.as_ref().map_or(Match::Yes, |check| check.outcome);
             if let Some(check) = movement {
                 let gate = branch.action.movement;

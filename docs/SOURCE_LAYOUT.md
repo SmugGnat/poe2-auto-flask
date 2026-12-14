@@ -28,9 +28,12 @@ binary. The AppImage bundles that same Windows application.
 | `session.rs`, `game_state.rs`, `area.rs` | Adapter dispatch, per-tick common vitals/snapshots and area contract |
 | `config.rs`, `profiles.rs`, `file_watch.rs` | Configuration validation, global/profile persistence and file-change checks |
 | `bindings.rs`, `input.rs` | Shared INI/key parsing, Windows Documents lookup and input primitives |
+| `input/condition.rs`, `input/keys.rs`, `input/monitor.rs` | Shared input-rule schema/names and process-scoped event snapshots |
+| `input/monitor/listener.rs` | Demand-driven passive Windows keyboard/mouse notifications on their own message thread |
 | `process.rs`, `entity.rs`, `platform.rs` | Windows process reads, named components and platform checks |
-| `rules.rs`, `rule_runtime.rs` | Profile rule schema, validation, observation and dispatch scheduling |
+| `rules.rs`, `rule_runtime.rs`, `rule_runtime/channel.rs` | Profile rule schema, validation, observation and dispatch scheduling |
 | `discovery_cache.rs`, `movement.rs` | Recoverable immutable-discovery caches and continuous-motion timing |
+| `enemy_buffs.rs` | Owned effect lists and per-enemy range/rarity/buff matching; game readers retain parsing ownership |
 | `telemetry.rs` | Independent presentation-only read session, outside automation |
 | `diagnostics.rs` | Read-only diagnostics and failure/CPU reporting |
 
@@ -89,6 +92,12 @@ See [development conventions](DEVELOPMENT.md) for the repository-wide policy.
 - Visible UI telemetry uses another read-only session at most twice per second.
   Hidden/minimized UI stops presentation polling. It never holds a lock over
   automation reads or sends input.
+- Skill holds use one exclusive runtime state and an owned-input watchdog,
+  with start readiness separate from continuous condition/safety validation.
+  `input/held.rs` owns releases; game-specific metadata classifies channels.
+- Input-rule capture has separate backend/editor leases on one passive listener.
+  Only referenced inputs are retained; the last lease stops its thread. App-tagged
+  output is ignored, and a missed notification invalidates observation state.
 - Rule inspections use one independent reader and one replaceable pending
   request. The worker waits when idle and rejects stale UI results.
 - Linux process/Steam discovery occurs at launch, outside all automation ticks.

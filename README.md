@@ -9,8 +9,8 @@ your character from a desktop UI.
 
 - Automatic Life and Mana flasks with adjustable thresholds.
 - Utility and unique flask options, plus ready-made skill settings for PoE1.
-- Custom skill and flask rules based on resources, buffs, nearby enemies,
-  movement and more, with options suited to each game.
+- Custom skill, flask and input rules based on resources, buffs, nearby enemies,
+  movement, held/pressed keys and more, with options suited to each game.
 - Dry Run to check your rules and copy a report of the results.
 - Profiles for different characters and builds.
 - Live character status, adjustable UI scale and system tray support.
@@ -67,9 +67,9 @@ Closing the window sends the app to the tray by default; choose **Quit** to exit
 
 ## Custom rules
 
-Use **Rules** to decide when a skill or flask should be used. Combine conditions
-in groups that require **All** or **Any** to match, then choose the skill or
-flask for the action.
+Use **Rules** to decide when a skill, flask or generic input should be used.
+Combine conditions in groups that require **All** or **Any** to match, then
+choose **Cast Skill**, **Use Flask** or **Input** for the action.
 
 For example, a rule can use a skill when Life is below a threshold and enemies
 are nearby, or summon a minion when none of that type are present. Available

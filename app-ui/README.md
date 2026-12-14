@@ -36,7 +36,7 @@ surfaces, restrained blue accents and bundled Inter Variable. The same blue
 icon is used by the sidebar, tray, Windows executable and AppImage.
 
 - **Flasks:** Life/Mana recovery, PoE1 utility selection and Writhing Jar.
-- **Skills:** alphabetical PoE1 presets for Bladefall of Trarthus, Blood Rage,
+- **Skills:** shown for PoE1 only; alphabetical presets for Bladefall of Trarthus, Blood Rage,
   Bone Offering, Convocation, Focus, Immortal Call, Molten Shell, Spirit Offering
   and Steelskin.
 - **Profiles:** creation at the top, active selection and Rename / Duplicate /
@@ -99,11 +99,34 @@ hovered/navigated choice is highlighted; the selected choice has a check.
 Enabled flask/skill names use the relevant PoE colors. Animations are limited
 to brief opening and interaction transitions.
 
-Rules adds opt-in, profile-owned skill and flask actions with condition groups
+Rules adds opt-in, profile-owned skill, flask and input actions with condition groups
 and a read-only dry run. Edit Rule uses the main panel and keeps drafts when
 you return to the list. The condition picker hides entries unsupported by the
-selected game. See [Custom rules](../docs/CUSTOM_RULES.md) for conditions and
+selected game. Nearby Enemies can count only enemies with or without a selected
+buff/debuff; its searchable picker retains captured enemy effects for the session. See [Custom rules](../docs/CUSTOM_RULES.md) for conditions and
 per-game availability.
+
+Input conditions share Down / Up / Held / Pressed / Released choices across both
+games. Held defaults to 500 ms; Pressed uses an empty/zero duration for a single
+press event, or a positive recent-press window. The recorder supports standard
+keyboard keys, modifiers/chords and five mouse buttons; an adjacent list also
+allows selecting keys such as Esc. Input outputs tap through the existing
+validated dispatcher without skill/flask readiness checks.
+
+Cast Skill exposes **Hold**, off by default, for detected channelling skills.
+It is persisted per action. Detection and Dry Run run on the inspection worker;
+Slint only displays the classification. Saved Hold remains visible without a
+live classification so it can be turned off. Changing the selected skill or
+action type clears Hold. See the custom rules guide for channel conditions,
+exclusive scheduling, release gates and the 30-second limit.
+
+The editor owns a process-scoped input-preview lease for the selected draft.
+It can retain gameplay input while the game covers the open editor, with no
+Slint updates. Leaving the editor, minimizing or closing releases this lease.
+Backend leases for enabled Input conditions remain independent. One passive
+Windows listener runs outside Slint; notifications do not run game reads or
+suppress input. Winit keeps ownership of its Raw Input registration. Dry Run
+can show a dated last-game sample but cannot use it to authorize input.
 
 The inspection worker reuses a separate read-only session for the selected
 game process. Requests replace pending work rather than starting new threads.
@@ -204,7 +227,9 @@ surface before Slint's first visible frame. Rounded regions do not request
 a separate synchronous native repaint. Win32 regions provide rounded corners
 under Proton without requesting a transparent alpha surface.
 On native Windows the main window clears the Win32 caption style so the
-system title bar cannot paint over Slint's custom header.
+system title bar cannot paint over Slint's custom header. It also suppresses
+native frame painting during activation changes while forwarding focus
+notifications to Winit. The Wine/Proton frame behavior remains separate.
 Activation invalidates the full client area once. A Wine-only stacking
 workaround adjusts our UI beneath the backend-selected foreground fullscreen
 game without activating either window; it does not change the game's window.
@@ -225,6 +250,7 @@ Open and Settings restore and activate the main window.
 | --- | --- |
 | `ui/main.slint` | Pages, shared controls, menus, tooltip state, tray |
 | `src/main.rs` | Editor drafts, callbacks, persistence, presentation lifecycle |
+| `src/input_ui.rs` | Broad rule-input recording and key/button formatting |
 | `src/rules_ui.rs` | Rule drafts, selection, validation and on-demand previews |
 | `src/rules_ui/inspection.rs` | Bounded inspection queue and reusable read-only reader |
 | `src/backend_host.rs` | Automation worker lifetime, status bridge, telemetry formatting |

@@ -19,6 +19,10 @@ pub(super) struct Job {
     pub branch: Branch,
     pub request: InspectionRequest,
     pub revision: u64,
+    pub input: Option<(
+        poe2_auto_flask::input::monitor::InputFrame,
+        std::time::Duration,
+    )>,
     pub preview: Arc<PreviewState>,
     pub ui: slint::Weak<crate::AppWindow>,
 }
@@ -53,7 +57,7 @@ impl Worker {
                         .as_mut()
                         .expect("reader initialized above")
                         .2
-                        .inspect_rule(&job.branch, job.request);
+                        .inspect_rule_with_input(&job.branch, job.request, job.input.clone());
                     if result.is_err() {
                         reader = None;
                     }

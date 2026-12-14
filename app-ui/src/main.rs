@@ -29,6 +29,7 @@ use poe2_auto_flask::{config, game, input, poe1, profiles};
 mod backend_host;
 #[cfg(windows)]
 mod desktop;
+mod input_ui;
 #[cfg(windows)]
 mod rules_ui;
 #[cfg(windows)]
@@ -212,6 +213,7 @@ fn bind_window_events(ui: &AppWindow, presentation: Rc<Presentation>) {
     let weak = ui.as_weak();
     let visibility_ui = ui.as_weak();
     let mut modifiers = winit::keyboard::ModifiersState::empty();
+    let mut input_recorder = input_ui::Recorder::default();
     #[cfg(windows)]
     let last_frame = Cell::new(None);
     ui.window().on_winit_window_event(move |_window, event| {
@@ -256,6 +258,18 @@ fn bind_window_events(ui: &AppWindow, presentation: Rc<Presentation>) {
                     presentation.set_active(&ui, true);
                 }
                 _ => {}
+            }
+        }
+        if let WindowEvent::KeyboardInput {
+            event,
+            is_synthetic: false,
+            ..
+        } = event
+        {
+            if let Some(ui) = weak.upgrade() {
+                if input_recorder.handle(&ui, event, modifiers) {
+                    return EventResult::PreventDefault;
+                }
             }
         }
         match event {
@@ -1017,6 +1031,7 @@ fn format_skill_key(
 fn bind_field_input(ui: &AppWindow) {
     let fields = ui.global::<FieldInputState>();
     fields.on_format_binding(format_skill_key);
+    fields.on_format_input(input_ui::format_binding);
     fields.on_valid_number_text(|text, decimal| {
         let mut separator_seen = false;
         text.bytes().all(|byte| {
@@ -1533,6 +1548,11 @@ impl Presentation {
 
     #[cfg(windows)]
     fn set_open(&self, ui: &AppWindow, open: bool) {
+        {
+            let editor = self.editor.borrow();
+            editor.rule_preview.set_input_open(open);
+            rules_ui::sync_input_preview(&editor, ui);
+        }
         if self.window_open.swap(open, Ordering::AcqRel) != open {
             ui.invoke_presentation_changed(ui.get_presentation_active());
         }
@@ -1558,6 +1578,8 @@ impl Presentation {
 
     fn refresh_editor(&self, ui: &AppWindow) {
         let mut editor = self.editor.borrow_mut();
+        #[cfg(windows)]
+        rules_ui::sync_input_preview(&editor, ui);
         match editor.refresh_if_external(ui) {
             Ok(true) => status(ui, "Profiles updated"),
             Ok(false) => {}

@@ -7,6 +7,7 @@ use std::collections::{HashMap, HashSet};
 use std::io;
 use std::time::{Duration, Instant};
 
+use crate::enemy_buffs::{EnemyBuffs, EnemyEffects};
 use crate::entity::resolve_component;
 use crate::process::Process;
 
@@ -142,6 +143,7 @@ enum CachedEntity {
 #[derive(Debug, Default)]
 pub struct NearbyCache {
     player_render: Option<usize>,
+    enemy_targets: Vec<(u32, usize, Components, NearbyMonster)>,
     static_entities: HashMap<(u32, usize), CachedEntity>,
     mod_definitions: HashMap<usize, MonsterMods>,
     monster_effects: MonsterEffectCache,
@@ -152,6 +154,7 @@ pub struct NearbyCache {
 impl NearbyCache {
     pub fn clear(&mut self) {
         self.player_render = None;
+        self.enemy_targets.clear();
         self.static_entities.clear();
         self.mod_definitions.clear();
         self.monster_effects.clear();
@@ -180,6 +183,57 @@ impl NearbyCache {
             .map_err(|error| error.to_string());
         self.last_result = Some(read.clone());
         read.map_err(invalid)
+    }
+
+    /// Refresh effects only for the requested living-enemy scope. Ordinary nearby
+    /// consumers keep the existing census and never request these full lists.
+    pub(crate) fn enemy_buffs(
+        &mut self,
+        process: &Process,
+        probe: &Probe,
+        radius: u16,
+        rarity: u8,
+    ) -> io::Result<EnemyBuffs> {
+        self.sample(process, probe)?;
+        let render = self
+            .player_render
+            .ok_or_else(|| invalid("PoE1 player Render unavailable"))?;
+        let player = read_xy(process, render)?;
+        let mut result = EnemyBuffs::default();
+        let mut remaining = MAX_MONSTER_EFFECTS_PER_SCAN;
+        for (id, entity, components, previous) in &self.enemy_targets {
+            if previous.rarity.index() < usize::from(rarity)
+                || previous.distance_squared > f32::from(radius).powi(2)
+            {
+                continue;
+            }
+            if super::read_player_id(process, *entity)? != *id {
+                return Err(invalid("PoE1 enemy identity changed"));
+            }
+            let mut names = Vec::new();
+            let observed = read_nearby_entity_with_names(
+                process,
+                *components,
+                player,
+                &mut self.monster_effects,
+                &mut remaining,
+                Some(&mut names),
+            )?;
+            if super::read_player_id(process, *entity)? != *id {
+                return Err(invalid("PoE1 enemy identity changed during buff read"));
+            }
+            if let Some(NearbyEntity::Monster(monster)) = observed {
+                result.enemies.push(EnemyEffects {
+                    rarity: monster.rarity.index() as u8,
+                    distance_squared: monster.distance_squared,
+                    names,
+                });
+            }
+        }
+        if super::read_player_id(process, probe.local_player)? != probe.player_id {
+            return Err(invalid("PoE1 enemy buff reader player changed"));
+        }
+        Ok(result)
     }
 
     fn read_fresh(
@@ -212,6 +266,7 @@ impl NearbyCache {
             return Err(invalid("awake entity count exceeds bounded reader budget"));
         }
         let mut result = NearbySnapshot::default();
+        self.enemy_targets.clear();
         let mut remaining_effects = MAX_MONSTER_EFFECTS_PER_SCAN;
         if size == 0 {
             return Ok(result);
@@ -283,6 +338,8 @@ impl NearbyCache {
                 &mut remaining_effects,
             )? {
                 Some(NearbyEntity::Monster(monster)) => {
+                    self.enemy_targets
+                        .push((id, entity, components, monster.clone()));
                     result.nearby.push(monster);
                     if result.nearby.len() > MAX_NEARBY_MONSTERS {
                         return Err(invalid("PoE1 nearby monster count exceeds budget"));
@@ -474,6 +531,24 @@ fn read_nearby_entity(
     effects: &mut MonsterEffectCache,
     remaining_effects: &mut usize,
 ) -> io::Result<Option<NearbyEntity>> {
+    read_nearby_entity_with_names(
+        process,
+        components,
+        player,
+        effects,
+        remaining_effects,
+        None,
+    )
+}
+
+fn read_nearby_entity_with_names(
+    process: &Process,
+    components: Components,
+    player: (f32, f32),
+    effects: &mut MonsterEffectCache,
+    remaining_effects: &mut usize,
+    names: Option<&mut Vec<String>>,
+) -> io::Result<Option<NearbyEntity>> {
     let current_life = process.read_i32(components.life + LIFE_CURRENT)?;
     if current_life < 0 {
         return Ok(None);
@@ -500,12 +575,18 @@ fn read_nearby_entity(
     let squared = dx * dx + dy * dy;
     let candidate = classify_nearby(current_life, rarity, squared);
     if matches!(candidate, Some(NearbyEntity::Monster(_)))
-        && (components.encounter != Encounter::Ordinary
+        && (names.is_some()
+            || components.encounter != Encounter::Ordinary
             || matches!(rarity, Some(Rarity::Rare | Rarity::Unique)))
     {
         let observed = match components.buffs {
-            Some(at) => effects.sample(process, at, remaining_effects)?,
-            None if rarity == Some(Rarity::Unique) => {
+            Some(at) => match names {
+                Some(names) => {
+                    effects.sample_with_names(process, at, remaining_effects, Some(names))?
+                }
+                None => effects.sample(process, at, remaining_effects)?,
+            },
+            None if names.is_some() || rarity == Some(Rarity::Unique) => {
                 return Err(invalid("PoE1 boss Buffs component unavailable"));
             }
             None => MonsterEffects::default(),

@@ -27,6 +27,9 @@ enum Stat {
     Rage,
     VirtualMaximumRage,
     AtMaximumRage,
+    Darkness,
+    MaximumDarkness,
+    AtMaximumDarkness,
     ComboSkill,
     RequiredCombo,
     RequirementDifficulty,
@@ -45,7 +48,7 @@ enum Stat {
     CommandTargetsAlly,
 }
 
-const STAT_DEFINITIONS: [(Stat, &str); 23] = [
+const STAT_DEFINITIONS: [(Stat, &str); 26] = [
     (Stat::EnduranceCharges, "current_endurance_charges"),
     (Stat::FrenzyCharges, "current_frenzy_charges"),
     (Stat::PowerCharges, "current_power_charges"),
@@ -53,6 +56,9 @@ const STAT_DEFINITIONS: [(Stat, &str); 23] = [
     (Stat::Rage, "current_rage"),
     (Stat::VirtualMaximumRage, "virtual_maximum_rage"),
     (Stat::AtMaximumRage, "is_at_maximum_rage"),
+    (Stat::Darkness, "current_darkness"),
+    (Stat::MaximumDarkness, "virtual_maximum_darkness"),
+    (Stat::AtMaximumDarkness, "is_at_maximum_darkness"),
     (Stat::ComboSkill, "virtual_skill_is_combo_stacking"),
     (
         Stat::RequiredCombo,
@@ -93,6 +99,11 @@ const RESOURCE_STATS: [Stat; 7] = [
     Stat::Rage,
     Stat::VirtualMaximumRage,
     Stat::AtMaximumRage,
+];
+const DARKNESS_STATS: [Stat; 3] = [
+    Stat::Darkness,
+    Stat::MaximumDarkness,
+    Stat::AtMaximumDarkness,
 ];
 const REQUIREMENT_STATS: [Stat; 4] = [
     Stat::ComboSkill,
@@ -431,6 +442,10 @@ impl Metadata {
 
     pub(super) fn resources(&self, process: &Process, player: usize) -> io::Result<[u32; 7]> {
         self.stat_group(process, player, RESOURCE_STATS)
+    }
+
+    pub(super) fn darkness(&self, process: &Process, player: usize) -> io::Result<[u32; 3]> {
+        self.stat_group(process, player, DARKNESS_STATS)
     }
 
     pub(super) fn requirements(&self, process: &Process, player: usize) -> io::Result<[u32; 4]> {
@@ -775,14 +790,18 @@ pub(super) fn file_identity(process: &Process, file: usize, file_name: &str) -> 
     Ok(())
 }
 
-fn foreign_row(process: &Process, key: &[u8], expected_file: &str) -> io::Result<Option<usize>> {
+pub(super) fn foreign_row(
+    process: &Process,
+    key: &[u8],
+    expected_file: &str,
+) -> io::Result<Option<usize>> {
     let row = u64_at(key, 0) as usize;
     let file = u64_at(key, 8) as usize;
     if row == 0 && file == 0 {
         return Ok(None);
     }
     if !valid_ptr(row) || !valid_ptr(file) {
-        return Err(invalid("PoE2 command metadata reference is invalid"));
+        return Err(invalid("PoE2 metadata reference is invalid"));
     }
     file_identity(process, file, expected_file)?;
     Ok(Some(row))
@@ -865,6 +884,7 @@ mod tests {
         assert_eq!(names.len(), definitions.len());
         for group in [
             RESOURCE_STATS.as_slice(),
+            DARKNESS_STATS.as_slice(),
             REQUIREMENT_STATS.as_slice(),
             AMMO_STATS.as_slice(),
             GLORY_STATS.as_slice(),

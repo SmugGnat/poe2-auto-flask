@@ -131,7 +131,11 @@ component SwitchControl inherits Rectangle {
 export global FieldInputState {
     in-out property <bool> numeric-focused: false;
     in-out property <bool> skill-focused: false;
+    in-out property <bool> input-focused: false;
+    in-out property <string> recorded-input;
+    in-out property <int> input-revision;
     pure callback format-binding(string, bool, bool, bool, bool) -> string;
+    pure callback format-input(string, bool, bool, bool, bool) -> string;
     pure callback valid-number-text(string, bool) -> bool;
 }
 
@@ -226,6 +230,15 @@ component KeybindField inherits Rectangle {
     in property <string> accessibility-name;
     in property <bool> allow-modifier: true;
     in property <bool> allow-mouse: true;
+    in property <bool> broad-input: false;
+    private property <bool> consumed-click: false;
+    private property <int> native-revision: FieldInputState.input-revision;
+    changed native-revision => {
+        if (root.broad-input && capture.has-focus) {
+            root.captured(FieldInputState.recorded-input);
+            capture.clear-focus();
+        }
+    }
     in property <bool> invalid: false;
     callback captured(string);
     width: max(54px, key-text.preferred-width + 20px);
@@ -239,20 +252,25 @@ component KeybindField inherits Rectangle {
     drop-shadow-color: #00000055;
 
     key-text := Text {
-        text: capture.has-focus ? (root.allow-mouse ? "Key or click" : "Press a key") : root.value;
+        text: capture.has-focus ? (root.allow-mouse ? "Key or click" : "Press a key") : root.value == "" && root.broad-input ? "Choose Input" : root.value;
         font-size: 13px;
-        color: #f0f0f2;
+        color: root.broad-input && root.value == "" && !capture.has-focus ? #8e9097 : #f0f0f2;
         horizontal-alignment: center;
         vertical-alignment: center;
     }
     capture := FocusScope {
-        focus-changed-event => { FieldInputState.skill-focused = self.has-focus; }
+        focus-changed-event => {
+            FieldInputState.skill-focused = self.has-focus && !root.broad-input;
+            FieldInputState.input-focused = self.has-focus && root.broad-input;
+        }
         key-pressed(event) => {
             if (event.text == Key.Escape) {
                 self.clear-focus();
                 return accept;
             }
-            let binding = FieldInputState.format-binding(event.text, event.modifiers.shift,
+            let binding = root.broad-input ? FieldInputState.format-input(event.text, event.modifiers.shift,
+                event.modifiers.control, event.modifiers.alt, event.modifiers.meta) :
+                FieldInputState.format-binding(event.text, event.modifiers.shift,
                 event.modifiers.control, event.modifiers.alt, event.modifiers.meta);
             if (binding != "" && (root.allow-modifier ||
                 !(event.modifiers.shift || event.modifiers.control || event.modifiers.alt || event.modifiers.meta))) {
@@ -265,14 +283,24 @@ component KeybindField inherits Rectangle {
         key-hit := TouchArea {
             accessible-role: button;
             accessible-label: root.accessibility-name;
-            clicked => { capture.focus(); }
+            clicked => {
+                if (root.consumed-click) { root.consumed-click = false; }
+                else { capture.focus(); }
+            }
             pointer-event(event) => {
                 if (root.allow-mouse && capture.has-focus && event.kind == PointerEventKind.down
-                    && (event.button == PointerEventButton.right || event.button == PointerEventButton.middle)) {
-                    let button = event.button == PointerEventButton.right ? "Right Click" : "Middle Click";
-                    let binding = FieldInputState.format-binding(button, event.modifiers.shift,
+                    && (root.broad-input || event.button == PointerEventButton.right || event.button == PointerEventButton.middle)) {
+                    let button = event.button == PointerEventButton.right ? "Right Click" :
+                        event.button == PointerEventButton.middle ? "Middle Click" :
+                        event.button == PointerEventButton.left ? "Left Click" :
+                        event.button == PointerEventButton.back ? "Mouse 4" :
+                        event.button == PointerEventButton.forward ? "Mouse 5" : "";
+                    let binding = root.broad-input ? FieldInputState.format-input(button, event.modifiers.shift,
+                        event.modifiers.control, event.modifiers.alt, event.modifiers.meta) :
+                        FieldInputState.format-binding(button, event.modifiers.shift,
                         event.modifiers.control, event.modifiers.alt, event.modifiers.meta);
                     if (binding != "") {
+                        root.consumed-click = event.button == PointerEventButton.left;
                         root.captured(binding);
                         capture.clear-focus();
                     }
@@ -281,6 +309,7 @@ component KeybindField inherits Rectangle {
         }
     }
 }
+
 
 component SkillKeyRow inherits Rectangle {
     in-out property <string> value;
@@ -485,7 +514,7 @@ component SelectField inherits Rectangle {
     animate background, border-color { duration: 100ms; }
     Text {
         x: 9px;
-        width: parent.width - 31px;
+        width: max(0px, parent.width - 31px);
         text: root.editable ? root.display-text :
             ((root.current-index >= 0 && root.current-index < root.entry-count)
                 ? root.entry-label(root.current-index) : "");
@@ -669,6 +698,36 @@ component SelectField inherits Rectangle {
         }
     }
 }
+component InputField inherits HorizontalLayout {
+    in property <string> value;
+    in property <[string]> names;
+    in property <length> viewport-height;
+    in property <length> viewport-width;
+    in property <string> accessibility-name;
+    in property <bool> invalid;
+    callback captured(string);
+    spacing: 6px;
+    cross-axis-alignment: center;
+    KeybindField {
+        value: root.value;
+        accessibility-name: root.accessibility-name;
+        invalid: root.invalid;
+        broad-input: true;
+        captured(value) => { root.captured(value); }
+    }
+    SelectField {
+        width: 28px;
+        min-popup-width: 180px;
+        entries: root.names;
+        display-text: "";
+        current-index: -1;
+        viewport-height: root.viewport-height;
+        viewport-width: root.viewport-width;
+        accessibility-name: root.accessibility-name + " List";
+        selected(index) => { if (index >= 0) { root.captured(root.names[index]); } }
+    }
+}
+
 component RaritySelect inherits SelectField {
     entries: GameColors.rarities;
     entry-colors: GameColors.rarity-colors;
@@ -999,6 +1058,8 @@ component SideLink inherits Rectangle {
     }
     nav-focus := FocusScope { focus-on-tab-navigation: false; }
     nav-hit := TouchArea {
+        accessible-role: button;
+        accessible-label: root.label;
         clicked => {
             if (root.available) {
                 nav-focus.focus();
@@ -1222,6 +1283,14 @@ component DryRunBadge inherits Rectangle {
 export struct RulePanel {
     rule-index: int,
     flask-slot: int,
+    input-action: bool,
+    hold: bool,
+    channelled: bool,
+    input-condition: bool,
+    input-key: string,
+    input-duration: bool,
+    input-pressed: bool,
+    input-control: bool,
     movement-mode: int,
     focus-name: bool,
     blocks: [string],
@@ -1255,6 +1324,9 @@ export struct RulePanel {
     is-nearby: bool,
     is-enemies: bool,
     rarity: int,
+    enemy-buff-enabled: bool,
+    enemy-buff-id: string,
+    enemy-buff-state: int,
     suffix: string,
     selected-label: string,
     selected-gem: int,
@@ -1295,7 +1367,11 @@ export component AppWindow inherits Window {
     }
     in-out property <int> game-index: 0;
     in-out property <int> page: 0;
+    callback rule-page-changed();
+    changed page => { root.rule-page-changed(); }
     in property <RulePanel> rule-panel;
+    in-out property <string> rule-channel-skill;
+    in-out property <bool> rule-channelled;
     in property <[RuleRow]> rule-rows;
     in-out property <bool> rule-profile-enabled;
     in-out property <string> rule-name;
@@ -1312,9 +1388,12 @@ export component AppWindow inherits Window {
     in-out property <string> rule-radius;
     in-out property <string> rule-interval;
     in-out property <string> rule-run-duration;
+    in-out property <string> rule-input-duration;
+    in property <[string]> input-names;
     in property <[CatalogEntry]> rule-buffs;
     in property <[CatalogEntry]> rule-stackable-buffs;
     in property <[CatalogEntry]> rule-entity-buffs;
+    in property <[CatalogEntry]> rule-enemy-buffs;
     in property <[CatalogEntry]> rule-entity-skills;
     in property <[CatalogEntry]> rule-buff-skills;
     in property <[CatalogEntry]> rule-skills;
@@ -1788,10 +1867,9 @@ export component AppWindow inherits Window {
                     active: root.page == 0;
                     pressed => { root.page = 0; }
                 }
-                SideLink {
+                if root.game-index == 0: SideLink {
                     label: "Skills";
                     icon: @image-url("icons/skills.svg");
-                    available: root.game-index == 0;
                     active: root.page == 1;
                     pressed => { root.page = 1; }
                 }
@@ -1905,12 +1983,19 @@ export component AppWindow inherits Window {
                         padding-left: 17px;
                         padding-right: 12px;
                         spacing: 7px;
-                        if root.page == 3 || root.editing-rule: ChromeAction {
-                            back: true;
-                            accessibility-name: root.editing-rule ? "Back to Rules" : "Back";
-                            pressed => {
-                                if (root.editing-rule) { root.rule-command("back"); }
-                                else { root.page = root.previous-page; }
+                        cross-axis-alignment: center;
+                        if root.page == 3 || root.editing-rule: Rectangle {
+                            width: 27px;
+                            height: 29px;
+                            // Inter's visible title sits slightly below its line-box center.
+                            ChromeAction {
+                                y: 2px;
+                                back: true;
+                                accessibility-name: root.editing-rule ? "Back to Rules" : "Back";
+                                pressed => {
+                                    if (root.editing-rule) { root.rule-command("back"); }
+                                    else { root.page = root.previous-page; }
+                                }
                             }
                         }
                         WindowMoveArea {
@@ -2275,7 +2360,7 @@ if root.editing-rule: VerticalBox {
                                 accessibility-name: "Condition";
                                 selected(value) => { root.rule-select("field", value); }
                             }
-                            if root.rule-panel.modes.length > 1: SelectField {
+                            if !root.rule-panel.input-condition && root.rule-panel.modes.length > 1: SelectField {
                                 width: root.rule-panel.kind <= 2 ? 96px : root.rule-panel.wide-mode ? 146px : 114px;
                                 min-popup-width: 125px;
                                 viewport-height: root.height;
@@ -2312,7 +2397,56 @@ if root.editing-rule: VerticalBox {
                                 clicked => { root.rule-command("remove-condition"); }
                             }
                         }
-                        if root.rule-panel.boolean-field || root.rule-panel.id-kind > 0: HorizontalLayout {
+                        if root.rule-panel.input-condition: HorizontalLayout {
+                            spacing: 6px;
+                            cross-axis-alignment: center;
+                            if root.rule-panel.input-condition: InputField {
+                                value: root.rule-panel.input-key;
+                                names: root.input-names;
+                                viewport-height: root.height;
+                                viewport-width: root.width;
+                                accessibility-name: "Condition Input";
+                                invalid: root.rule-error-field == "input";
+                                captured(value) => { root.rule-edit("input-key", value); }
+                            }
+                            Rectangle { horizontal-stretch: 1; }
+                            SelectField {
+                                width: 96px;
+                                min-popup-width: 125px;
+                                entries: root.rule-panel.modes;
+                                current-index: root.rule-panel.mode;
+                                viewport-height: root.height;
+                                viewport-width: root.width;
+                                accessibility-name: "Condition Mode";
+                                selected(value) => { root.rule-select("mode", value); }
+                            }
+                            if root.rule-panel.input-duration: FieldInput {
+                                width: 87px;
+                                numeric: true;
+                                placeholder-text: "0";
+                                unit: "ms";
+                                text <=> root.rule-input-duration;
+                                accessibility-name: "Input Duration";
+                                invalid: root.rule-error-field == "input-duration";
+                                text-edited(value) => { root.rule-edit("input-duration", value); }
+                            }
+                        }
+                        if root.rule-panel.input-condition: Text {
+                            text: root.rule-panel.input-pressed ? "0: one press · Set a duration to match a recent press" :
+                                root.rule-panel.input-duration ? "Requires a continuous hold for this duration" :
+                                root.rule-panel.mode == 0 ? "Matches while the input is held" :
+                                root.rule-panel.mode == 1 ? "Matches while the input is released" : "Matches once when the input is released";
+                            color: #9698a1;
+                            font-size: 11px;
+                            wrap: word-wrap;
+                        }
+                        if root.rule-panel.input-condition && root.rule-panel.input-control: Text {
+                            text: "Ctrl pauses automation until 300 ms after release";
+                            color: #d2b084;
+                            font-size: 11px;
+                            wrap: word-wrap;
+                        }
+                        if !root.rule-panel.input-condition && (root.rule-panel.boolean-field || root.rule-panel.id-kind > 0): HorizontalLayout {
                             spacing: 6px;
                             cross-axis-alignment: center;
                             if root.rule-panel.id-kind == 1 || root.rule-panel.id-kind == 2 || root.rule-panel.id-kind == 3: CatalogField {
@@ -2416,6 +2550,31 @@ if root.editing-rule: VerticalBox {
                                 selected(value) => { root.rule-select("rarity", value); }
                             }
                         }
+                        if root.rule-panel.is-enemies && root.rule-panel.enemy-buff-enabled: HorizontalLayout {
+                            spacing: 8px;
+                            cross-axis-alignment: center;
+                            CatalogField {
+                                horizontal-stretch: 1;
+                                min-width: 100px;
+                                viewport-height: root.height;
+                                viewport-width: root.width;
+                                display-label: root.rule-panel.enemy-buff-id;
+                                placeholder: "Choose Enemy Buff";
+                                accessibility-name: "Enemy Buff ID";
+                                invalid: root.rule-error-field == "enemy-buff";
+                                catalog: root.rule-enemy-buffs;
+                                refresh-entries => { root.rule-command("enemy-buffs"); }
+                                chosen(value) => { root.rule-edit("enemy-buff", value); }
+                            }
+                            SelectField {
+                                width: 105px;
+                                viewport-height: root.height;
+                                entries: ["Present", "Absent"];
+                                current-index: root.rule-panel.enemy-buff-state;
+                                accessibility-name: "Enemy Buff State";
+                                selected(value) => { root.rule-select("enemy-buff-state", value); }
+                            }
+                        }
                     }
                 }
             }
@@ -2448,8 +2607,8 @@ if root.editing-rule: VerticalBox {
             SelectField {
                 width: 103px;
                 min-popup-width: 128px;
-                entries: ["Cast Skill", "Use Flask"];
-                current-index: root.rule-panel.flask-slot > 0 ? 1 : 0;
+                entries: ["Cast Skill", "Use Flask", "Input"];
+                current-index: root.rule-panel.input-action ? 2 : root.rule-panel.flask-slot > 0 ? 1 : 0;
                 viewport-height: root.height;
                 accessibility-name: "Action Type";
                 selected(index) => { root.rule-select("action-type", index); }
@@ -2464,7 +2623,7 @@ if root.editing-rule: VerticalBox {
                 opening => { root.rule-command("flasks"); }
                 selected(index) => { root.rule-select("flask-slot", index); }
             }
-            if root.rule-panel.flask-slot == 0: CatalogField {
+            if root.rule-panel.flask-slot == 0 && !root.rule-panel.input-action: CatalogField {
                 horizontal-stretch: 1;
                 min-width: 140px;
                 viewport-height: root.height;
@@ -2478,11 +2637,38 @@ if root.editing-rule: VerticalBox {
                 refresh-entries => { root.rule-command("skills"); }
                 chosen(value) => { root.rule-edit("skill", value); }
             }
-            if root.rule-panel.flask-slot == 0: KeybindField {
+            if root.rule-panel.flask-slot == 0 && !root.rule-panel.input-action: KeybindField {
                 value: root.rule-panel.key;
                 accessibility-name: "Rule Keybind";
                 invalid: root.rule-error-field == "key";
                 captured(value) => { root.rule-edit("key", value); }
+            }
+            if root.rule-panel.input-action: InputField {
+                value: root.rule-panel.key;
+                names: root.input-names;
+                viewport-height: root.height;
+                viewport-width: root.width;
+                accessibility-name: "Rule Input";
+                invalid: root.rule-error-field == "key";
+                captured(value) => { root.rule-edit("key", value); }
+            }
+            if root.rule-panel.input-action: Rectangle { horizontal-stretch: 1; }
+        }
+        if !root.rule-panel.input-action && root.rule-panel.flask-slot == 0 && (root.rule-panel.channelled || root.rule-panel.hold): VerticalLayout {
+            spacing: 0px;
+            Separator {}
+            HorizontalLayout {
+                height: 40px;
+                spacing: 9px;
+                cross-axis-alignment: center;
+                Text { text: "Hold"; color: #ececf0; font-size: 13px; }
+                Text { text: "While conditions match · Up to 30 seconds"; color: #8e9099; font-size: 11px; }
+                Rectangle { horizontal-stretch: 1; }
+                SwitchControl {
+                    accessibility-name: "Hold Skill";
+                    checked: root.rule-panel.hold;
+                    toggled => { root.rule-select("hold", self.checked ? 1 : 0); }
+                }
             }
         }
         Separator {}
@@ -2537,6 +2723,7 @@ if root.editing-rule: VerticalBox {
         font-size: 12px;
         wrap: word-wrap;
     }
+    Rectangle { min-height: 0px; preferred-height: 0px; vertical-stretch: 1; }
 }
 
 if root.page == 0: VerticalBox {

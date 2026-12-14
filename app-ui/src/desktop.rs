@@ -62,16 +62,31 @@ pub fn prepare_popup(window: &slint::Window) -> io::Result<()> {
 }
 
 fn prepare_native_window(window: &slint::Window, popup: bool) -> io::Result<()> {
+    let hwnd =
+        native_handle(window).ok_or_else(|| io::Error::other("Native window unavailable"))?;
+    prepare_window_handle(
+        hwnd,
+        popup,
+        !poe2_auto_flask::platform::running_under_wine(),
+    )
+}
+
+fn prepare_window_handle(
+    hwnd: windows_sys::Win32::Foundation::HWND,
+    popup: bool,
+    native_windows: bool,
+) -> io::Result<()> {
     use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
     use windows_sys::Win32::Graphics::Gdi::{
         FillRect, GetStockObject, SetDCBrushColor, DC_BRUSH, HDC,
     };
     use windows_sys::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass};
     use windows_sys::Win32::UI::WindowsAndMessaging::{
-        GetClientRect, GetWindowLongW, SetWindowLongW, SetWindowPos, GWL_EXSTYLE, GWL_STYLE,
-        STYLESTRUCT, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER,
-        WM_ERASEBKGND, WM_NCDESTROY, WM_STYLECHANGING, WS_CAPTION, WS_EX_APPWINDOW,
-        WS_EX_TOOLWINDOW, WS_MAXIMIZEBOX, WS_MINIMIZEBOX, WS_POPUP, WS_SYSMENU, WS_THICKFRAME,
+        GetClientRect, GetWindowLongW, IsIconic, SetWindowLongW, SetWindowPos, GWL_EXSTYLE,
+        GWL_STYLE, STYLESTRUCT, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
+        SWP_NOZORDER, WM_ERASEBKGND, WM_NCACTIVATE, WM_NCCALCSIZE, WM_NCDESTROY, WM_NCPAINT,
+        WM_STYLECHANGING, WS_CAPTION, WS_EX_APPWINDOW, WS_EX_TOOLWINDOW, WS_MAXIMIZEBOX,
+        WS_MINIMIZEBOX, WS_POPUP, WS_SYSMENU, WS_THICKFRAME,
     };
     const WINDOW_SUBCLASS: usize = 0xAF110;
     const SUPPRESS_CAPTION: usize = 1;
@@ -88,6 +103,22 @@ fn prepare_native_window(window: &slint::Window, popup: bool) -> io::Result<()> 
         flags: usize,
     ) -> LRESULT {
         unsafe {
+            if flags & SUPPRESS_CAPTION != 0
+                && matches!(message, WM_NCACTIVATE | WM_NCPAINT | WM_NCCALCSIZE)
+                && IsIconic(hwnd) == 0
+            {
+                match message {
+                    // Winit owns activation/focus bookkeeping. Forward the
+                    // notification with Win32's documented no-frame-repaint
+                    // parameter so losing focus cannot draw a system caption.
+                    WM_NCACTIVATE => return DefSubclassProc(hwnd, message, wparam, -1),
+                    WM_NCPAINT => return 0,
+                    // Winit handles the TRUE case, including maximized bounds.
+                    // Its FALSE case delegates to native frame calculations.
+                    WM_NCCALCSIZE if wparam == 0 => return 0,
+                    _ => {}
+                }
+            }
             if message == WM_ERASEBKGND {
                 // Winit has no class background brush. An opaque Wine window can
                 // expose a white surface between mapping and Slint's first present.
@@ -122,11 +153,9 @@ fn prepare_native_window(window: &slint::Window, popup: bool) -> io::Result<()> 
         }
     }
 
-    let hwnd =
-        native_handle(window).ok_or_else(|| io::Error::other("Native window unavailable"))?;
     let flags = if popup {
         POPUP
-    } else if !poe2_auto_flask::platform::running_under_wine() {
+    } else if native_windows {
         SUPPRESS_CAPTION
     } else {
         0
@@ -379,45 +408,4 @@ impl Drop for Instance {
 }
 
 #[cfg(test)]
-mod tests {
-    use windows_sys::Win32::Foundation::RECT;
-
-    use super::*;
-
-    #[test]
-    fn fullscreen_coverage_does_not_suspend_a_second_monitor_ui() {
-        let game = RECT {
-            left: 0,
-            top: 0,
-            right: 1920,
-            bottom: 1080,
-        };
-        assert!(covers(
-            game,
-            RECT {
-                left: 200,
-                top: 100,
-                right: 980,
-                bottom: 652
-            }
-        ));
-        assert!(!covers(
-            game,
-            RECT {
-                left: 1800,
-                top: 100,
-                right: 2580,
-                bottom: 652
-            }
-        ));
-        assert!(!covers(
-            game,
-            RECT {
-                left: -1280,
-                top: 100,
-                right: -500,
-                bottom: 652
-            }
-        ));
-    }
-}
+mod tests;

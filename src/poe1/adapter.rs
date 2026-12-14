@@ -134,6 +134,16 @@ impl Adapter {
         self.nearby_cache.sample(process, &self.probe)
     }
 
+    pub(crate) fn enemy_buffs(
+        &mut self,
+        process: &Process,
+        radius: u16,
+        rarity: u8,
+    ) -> io::Result<crate::enemy_buffs::EnemyBuffs> {
+        self.nearby_cache
+            .enemy_buffs(process, &self.probe, radius, rarity)
+    }
+
     pub(crate) fn nearby_debug(
         &mut self,
         process: &Process,

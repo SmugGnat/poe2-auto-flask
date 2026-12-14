@@ -157,6 +157,7 @@ impl BackendHost {
                     status
                 });
                 editor.update_backend_state(&ui);
+                crate::rules_ui::sync_input_preview(&editor, &ui);
                 drop(editor);
                 let sample = state.telemetry.as_ref();
                 ui.set_detected_skills(detected_skills(

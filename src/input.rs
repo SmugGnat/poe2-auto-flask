@@ -9,22 +9,34 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     KEYEVENTF_KEYUP, MOUSEEVENTF_MIDDLEDOWN, MOUSEEVENTF_MIDDLEUP, MOUSEEVENTF_RIGHTDOWN,
     MOUSEEVENTF_RIGHTUP, MOUSEINPUT, VK_CONTROL, VK_F11, VK_MBUTTON, VK_MENU, VK_RBUTTON, VK_SHIFT,
 };
+
+pub mod condition;
+#[cfg(windows)]
+pub(crate) mod held;
+mod keys;
+#[cfg(windows)]
+pub mod monitor;
+
+/// Identifies this application's output without excluding keyboard remappers.
+const INPUT_TAG: usize = 0x50414649;
 #[cfg(windows)]
 use windows_sys::Win32::UI::WindowsAndMessaging::{GetCursorPos, WindowFromPoint};
 use windows_sys::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowThreadProcessId};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub struct KeyBinding {
     pub vk: u16,
     pub modifier: KeyModifier,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum KeyModifier {
     None,
     Shift,
     Control,
     Alt,
+    /// Input conditions/actions support chords independently of PoE's encoding.
+    Chord(u8),
 }
 
 impl KeyBinding {
@@ -54,7 +66,7 @@ impl KeyBinding {
     }
 
     pub(crate) fn for_skill(vk: u16, modifier: u8) -> io::Result<Self> {
-        if mouse_flags(vk).is_some() {
+        if matches!(vk, VK_RBUTTON | VK_MBUTTON) {
             Self::with_modifier(vk, modifier)
         } else {
             Self::from_poe(vk, modifier)
@@ -81,23 +93,21 @@ impl KeyBinding {
     /// leave a physically held button alone.
     #[cfg(windows)]
     pub(crate) fn pointer_allows(self, pid: u32) -> bool {
+        (mouse_flags(self.vk).is_none() || !key_is_down(self.vk)) && self.pointer_targets(pid)
+    }
+
+    #[cfg(windows)]
+    pub(crate) fn pointer_targets(self, pid: u32) -> bool {
         if mouse_flags(self.vk).is_none() {
             return true;
         }
         let mut point = POINT { x: 0, y: 0 };
-        !key_is_down(self.vk)
-            && unsafe { GetCursorPos(&mut point) != 0 }
+        (unsafe { GetCursorPos(&mut point) != 0 })
             && window_belongs_to(unsafe { WindowFromPoint(point) }, pid)
     }
 
     pub fn label(self) -> String {
-        let key = key_label(self.vk);
-        match self.modifier {
-            KeyModifier::None => key,
-            KeyModifier::Shift => format!("Shift+{key}"),
-            KeyModifier::Control => format!("Ctrl+{key}"),
-            KeyModifier::Alt => format!("Alt+{key}"),
-        }
+        keys::binding_label(self)
     }
 }
 
@@ -215,12 +225,46 @@ pub fn send_key(binding: KeyBinding) -> io::Result<()> {
     }
 }
 
+/// Generic input taps leave already held modifiers owned by the user.
+#[cfg(windows)]
+pub(crate) fn send_input(binding: KeyBinding) -> io::Result<()> {
+    let modifiers: Vec<_> = keys::modifiers(binding)
+        .filter(|&vk| !key_is_down(vk))
+        .collect();
+    let mut inputs = Vec::with_capacity(10);
+    for &vk in &modifiers {
+        inputs.push(keyboard_input(vk, false));
+    }
+    for release in [false, true] {
+        let mut event = binding_input(binding.vk, release);
+        if mouse_flags(binding.vk).is_none()
+            && matches!(binding.vk, 0x21..=0x2E | 0x5B..=0x5D | 0x6F | 0x90 | 0xA3 | 0xA5)
+        {
+            unsafe {
+                event.Anonymous.ki.dwFlags |=
+                    windows_sys::Win32::UI::Input::KeyboardAndMouse::KEYEVENTF_EXTENDEDKEY;
+            }
+        }
+        inputs.push(event);
+    }
+    for &vk in modifiers.iter().rev() {
+        inputs.push(keyboard_input(vk, true));
+    }
+    send_inputs(&inputs)
+}
+
+#[cfg(windows)]
+pub(crate) fn input_available(binding: KeyBinding) -> bool {
+    !key_is_down(binding.vk)
+}
+
 fn modifier_vk(modifier: KeyModifier) -> Option<u16> {
     match modifier {
         KeyModifier::None => None,
         KeyModifier::Shift => Some(VK_SHIFT),
         KeyModifier::Control => Some(VK_CONTROL),
         KeyModifier::Alt => Some(VK_MENU),
+        KeyModifier::Chord(_) => None,
     }
 }
 
@@ -239,9 +283,14 @@ fn send_inputs(inputs: &[INPUT]) -> io::Result<()> {
 }
 
 fn mouse_flags(vk: u16) -> Option<(u32, u32)> {
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
+        MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP, MOUSEEVENTF_XDOWN, MOUSEEVENTF_XUP,
+    };
     match vk {
+        0x01 => Some((MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP)),
         VK_RBUTTON => Some((MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP)),
         VK_MBUTTON => Some((MOUSEEVENTF_MIDDLEDOWN, MOUSEEVENTF_MIDDLEUP)),
+        0x05 | 0x06 => Some((MOUSEEVENTF_XDOWN, MOUSEEVENTF_XUP)),
         _ => None,
     }
 }
@@ -255,6 +304,12 @@ fn binding_input(vk: u16, release: bool) -> INPUT {
         Anonymous: INPUT_0 {
             mi: MOUSEINPUT {
                 dwFlags: if release { up } else { down },
+                mouseData: match vk {
+                    0x05 => 1,
+                    0x06 => 2,
+                    _ => 0,
+                },
+                dwExtraInfo: INPUT_TAG,
                 ..Default::default()
             },
         },
@@ -270,13 +325,16 @@ fn keyboard_input(vk: u16, key_up: bool) -> INPUT {
                 wScan: 0,
                 dwFlags: if key_up { KEYEVENTF_KEYUP } else { 0 },
                 time: 0,
-                dwExtraInfo: 0,
+                dwExtraInfo: INPUT_TAG,
             },
         },
     }
 }
 
 fn key_label(vk: u16) -> String {
+    if let Some(name) = keys::key_name(vk) {
+        return name.to_owned();
+    }
     if (b'0' as u16..=b'9' as u16).contains(&vk) || (b'A' as u16..=b'Z' as u16).contains(&vk) {
         return char::from_u32(vk as u32).unwrap_or('?').to_string();
     }
@@ -378,5 +436,36 @@ mod tests {
             KeyBinding::new(0x70, KeyModifier::Control).label(),
             "Ctrl+F1"
         );
+    }
+
+    #[test]
+    fn all_automated_output_is_tagged_and_side_buttons_use_mouse_events() {
+        use super::*;
+        use windows_sys::Win32::UI::Input::KeyboardAndMouse::{MOUSEEVENTF_XDOWN, MOUSEEVENTF_XUP};
+        for vk in [1, 2, 4, 5, 6] {
+            for release in [false, true] {
+                let event = binding_input(vk, release);
+                assert_eq!(event.r#type, INPUT_MOUSE);
+                let mouse = unsafe { event.Anonymous.mi };
+                assert_eq!(mouse.dwExtraInfo, INPUT_TAG);
+                if matches!(vk, 5 | 6) {
+                    assert_eq!(mouse.mouseData, u32::from(vk - 4));
+                    assert_eq!(
+                        mouse.dwFlags,
+                        if release {
+                            MOUSEEVENTF_XUP
+                        } else {
+                            MOUSEEVENTF_XDOWN
+                        }
+                    );
+                }
+            }
+        }
+        for release in [false, true] {
+            assert_eq!(
+                unsafe { keyboard_input(81, release).Anonymous.ki }.dwExtraInfo,
+                INPUT_TAG
+            );
+        }
     }
 }

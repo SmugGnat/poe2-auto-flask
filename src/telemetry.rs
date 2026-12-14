@@ -95,6 +95,22 @@ impl Reader {
         Ok(catalog)
     }
 
+    pub fn inspect_rule_with_input(
+        &mut self,
+        branch: &crate::rules::Branch,
+        request: crate::rule_runtime::InspectionRequest,
+        input: Option<(crate::input::monitor::InputFrame, std::time::Duration)>,
+    ) -> io::Result<crate::rule_runtime::RuleInspection> {
+        crate::rule_runtime::inspect_with_input(
+            self.game,
+            &self.process,
+            &mut self.session,
+            branch,
+            request,
+            input,
+        )
+    }
+
     pub fn inspect_rule(
         &mut self,
         branch: &crate::rules::Branch,

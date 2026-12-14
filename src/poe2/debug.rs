@@ -52,11 +52,14 @@ impl DebugRuntime {
 
 #[derive(Debug, Clone, PartialEq)]
 struct CandidateEffect {
-    slot: usize,
+    slot: Option<i16>,
     name: String,
+    source_entity_id: Option<u32>,
+    expected_player_id: u32,
     buff_type: Option<u8>,
-    total_time: f32,
-    time_left: f32,
+    total_time: Option<f32>,
+    time_left: Option<f32>,
+    rejected: Option<&'static str>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -113,34 +116,7 @@ pub fn run(
                     candidates: effects
                         .effects
                         .iter()
-                        .filter_map(|effect| {
-                            if effect.source_entity_id != Some(runtime.raw_flasks.player_id) {
-                                return None;
-                            }
-                            let slot = effect.flask_slot?;
-                            if !(0..2).contains(&slot) {
-                                return None;
-                            }
-                            let total_time = effect.total_time?;
-                            let time_left = effect.time_left?;
-                            if !total_time.is_finite()
-                                || !time_left.is_finite()
-                                || total_time <= 0.0
-                                || time_left <= 0.0
-                            {
-                                return None;
-                            }
-                            Some(CandidateEffect {
-                                slot: slot as usize,
-                                name: effect
-                                    .definition_name
-                                    .clone()
-                                    .unwrap_or_else(|| "?".to_string()),
-                                buff_type: effect.buff_type,
-                                total_time,
-                                time_left,
-                            })
-                        })
+                        .filter_map(|effect| flask_candidate(effect, runtime.raw_flasks.player_id))
                         .collect(),
                 };
 
@@ -318,7 +294,7 @@ fn print_debug_header(
     println!(
         "  Source    : {}",
         if config_loaded {
-            "config.toml"
+            "loaded configuration"
         } else {
             "built-in defaults"
         }
@@ -371,18 +347,39 @@ fn print_debug_snapshot(area: &AreaInfo, snapshot: &DebugSnapshot) {
     );
 
     for effect in &snapshot.candidates {
-        println!(
-            "  Timed slot {}: {} type={} {:.3}/{:.3}s",
-            effect.slot + 1,
-            effect.name,
-            effect
-                .buff_type
-                .map(|value| value.to_string())
-                .unwrap_or_else(|| "?".to_string()),
-            effect.time_left,
-            effect.total_time
-        );
+        println!("  Flask effect: {} | raw slot={} | source={} expected={} | type={} | time left={} total={} | {}",
+            effect.name, optional(effect.slot), optional(effect.source_entity_id), effect.expected_player_id,
+            optional(effect.buff_type), optional(effect.time_left), optional(effect.total_time),
+            effect.rejected.map_or_else(|| "eligible for active-effect lock".to_owned(), |reason| format!("REJECTED: {reason}")));
     }
+}
+
+fn optional(value: Option<impl std::fmt::Display>) -> String {
+    value.map_or_else(
+        || "unavailable/non-finite".into(),
+        |value| value.to_string(),
+    )
+}
+
+fn is_flask_candidate(name: &str, buff_type: Option<u8>) -> bool {
+    buff_type == Some(4) || name.contains("flask") || name == "visual_display_buff"
+}
+
+fn flask_candidate(effect: &super::buffs::StatusEffect, player: u32) -> Option<CandidateEffect> {
+    let name = effect.definition_name.as_deref().unwrap_or("unreadable");
+    if !is_flask_candidate(name, effect.buff_type) {
+        return None;
+    }
+    Some(CandidateEffect {
+        slot: effect.flask_slot,
+        name: name.to_owned(),
+        source_entity_id: effect.source_entity_id,
+        expected_player_id: player,
+        buff_type: effect.buff_type,
+        total_time: effect.total_time,
+        time_left: effect.time_left,
+        rejected: effect.flask_lock_rejection(player),
+    })
 }
 
 fn charge_pair(snapshot: FlaskChargeSnapshot, slot: usize) -> Option<(i32, i32)> {
@@ -408,5 +405,23 @@ fn yes_no(value: bool) -> &'static str {
         "YES"
     } else {
         "NO"
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn flask_diagnostics_keep_named_or_typed_effects_even_when_the_gate_rejects_them() {
+        assert!(is_flask_candidate("flask_effect_mana", Some(1)));
+        assert!(is_flask_candidate("flask_effect_mana", None));
+        assert!(is_flask_candidate("unreadable", Some(4)));
+        assert!(is_flask_candidate("visual_display_buff", Some(1)));
+        assert!(!is_flask_candidate(
+            "mantra_of_destruction_tracker",
+            Some(1)
+        ));
+        assert_eq!(optional(Some(3.5f32)), "3.5");
+        assert_eq!(optional(None::<u32>), "unavailable/non-finite");
     }
 }

@@ -200,6 +200,7 @@ impl Policy {
     }
 
     fn bad_sample(&mut self, error: io::Error) -> TickOutcome {
+        self.custom_rules.stop_channel();
         self.bad_samples = self.bad_samples.saturating_add(1);
         if error.kind() == io::ErrorKind::Interrupted || self.bad_samples >= BAD_SAMPLE_LIMIT {
             TickOutcome::RefreshFailed(error.to_string())
@@ -233,6 +234,9 @@ impl GameAutomationPolicy for Policy {
     }
 
     fn on_config_reload(&mut self, event: ConfigReload, config: &Config) {
+        if !matches!(event, ConfigReload::Unchanged) {
+            self.custom_rules.stop_channel();
+        }
         match event {
             ConfigReload::Unchanged => {}
             ConfigReload::Reloaded | ConfigReload::ProfileSwitched => {
@@ -263,6 +267,7 @@ impl GameAutomationPolicy for Policy {
         match self.bindings.check_for_reload() {
             BindingReload::Unchanged => {}
             BindingReload::Reloaded => {
+                self.custom_rules.stop_channel();
                 println!("Bindings reloaded: {}", self.bindings.current().summary());
             }
             BindingReload::Removed => {
@@ -296,21 +301,31 @@ impl GameAutomationPolicy for Policy {
         }
     }
 
+    fn control_is_down(&self) -> bool {
+        self.custom_rules.control_is_down()
+    }
+
+    fn observe_input(&mut self, pid: u32, armed: bool) {
+        self.custom_rules.observe_input(pid, armed);
+    }
+
     fn on_arm_change(&mut self, _armed: bool) {
         self.bad_samples = 0;
-        self.custom_rules.reset_movement();
+        self.custom_rules.reset_conditions();
     }
 
     fn on_inactive(&mut self) {
+        self.custom_rules.stop_channel();
+        self.custom_rules.discard_input_edges();
         self.custom_rules.reset_movement();
     }
     fn on_focus_lost(&mut self) {
-        self.custom_rules.reset_movement();
+        self.custom_rules.reset_conditions();
     }
 
     fn after_refresh(&mut self) {
         self.bad_samples = 0;
-        self.custom_rules.reset_movement();
+        self.custom_rules.reset_conditions();
     }
 
     fn refresh(&mut self, process: &Process, session: &GameSession) -> io::Result<()> {
@@ -338,7 +353,7 @@ impl GameAutomationPolicy for Policy {
             .area
             .allows_auto_flask(config.general.enable_in_hideout)
         {
-            self.custom_rules.reset_movement();
+            self.custom_rules.reset_conditions();
             let status = area_status(&self.runtime.area, config);
             return Ok(
                 match self.runtime.area_instance_is_current(process, session) {
@@ -358,7 +373,7 @@ impl GameAutomationPolicy for Policy {
         };
 
         if player_is_dead(vitals.health) {
-            self.custom_rules.reset_movement();
+            self.custom_rules.reset_conditions();
             self.health_state.clear_block_notice();
             self.mana_state.clear_block_notice();
             return Ok(TickOutcome::Status("PAUSED (dead)"));
@@ -368,11 +383,11 @@ impl GameAutomationPolicy for Policy {
             match super::hotbar::chat_active(process, session.poe2_probe()?) {
                 Ok(false) => {}
                 Ok(true) => {
-                    self.custom_rules.reset_movement();
+                    self.custom_rules.reset_conditions();
                     return Ok(TickOutcome::Status("PAUSED (chat)"));
                 }
                 Err(_) => {
-                    self.custom_rules.reset_movement();
+                    self.custom_rules.reset_conditions();
                     return Ok(TickOutcome::Status("PAUSED (PoE2 chat state unavailable)"));
                 }
             }
@@ -382,6 +397,21 @@ impl GameAutomationPolicy for Policy {
                     started,
                 );
             }
+        }
+
+        if self
+            .custom_rules
+            .maintain_channel(crate::rule_runtime::channel::ChannelTick {
+                game: crate::game::Game::Poe2,
+                process,
+                session,
+                vitals,
+                area: &self.runtime.area,
+                bindings: Some(&self.bindings),
+                now: started,
+            })?
+        {
+            return Ok(TickOutcome::Status("ENABLED (channelling)"));
         }
 
         let catalog = self
@@ -413,12 +443,30 @@ impl GameAutomationPolicy for Policy {
             Ok((locks, charges)) => {
                 self.bad_samples = 0;
                 let probe = session.poe2_probe()?;
-                let input_safe = || {
-                    super::sample_vitals(process, probe)
-                        .is_ok_and(|sample| sample.health.current > 0)
-                        && super::buffs::player_effects(process, probe)
-                            .is_ok_and(|effects| effects.grace_period() == Some(false))
-                        && matches!(super::hotbar::chat_active(process, probe), Ok(false))
+                let mut sample_fresh = || {
+                    if !self.bindings.is_current() {
+                        return Ok(None);
+                    }
+                    super::reader::with_player(process, probe, || {
+                        let effects = super::buffs::player_effects(process, probe)?;
+                        if effects.grace_period() != Some(false)
+                            || super::hotbar::chat_active(process, probe)?
+                        {
+                            return Ok(None);
+                        }
+                        let locks = sample_flask_locks(process, &mut self.runtime.flask_probe)?;
+                        let charges = sample_flask_charges_fast(
+                            process,
+                            &self.runtime.charge_probe,
+                            &mut self.runtime.charge_cache,
+                        )?;
+                        let vitals = super::sample_vitals(process, probe)?;
+                        Ok(Some(FlaskSample {
+                            vitals,
+                            locks,
+                            charges,
+                        }))
+                    })
                 };
                 let (life_binding, mana_binding) = match self.bindings.current() {
                     GameBindings::Keyboard { life, mana, .. } => (*life, *mana),
@@ -429,36 +477,37 @@ impl GameAutomationPolicy for Policy {
                     }
                 };
 
-                if !ci_like_defense(vitals.health, vitals.energy_shield) {
+                let sample = FlaskSample {
+                    vitals,
+                    locks,
+                    charges,
+                };
+                let flask_result = (|| {
                     maybe_fire(
                         process,
                         "Life",
                         LIFE_FLASK_SLOT,
-                        vitals.health,
                         &config.health,
                         life_binding,
                         &mut self.health_state,
-                        &locks,
-                        &charges,
-                        input_safe,
+                        sample,
+                        &mut sample_fresh,
                     )?;
-                } else {
-                    self.health_state.clear_block_notice();
-                }
-
-                if let Some(mana) = vitals.mana {
                     maybe_fire(
                         process,
                         "Mana",
                         MANA_FLASK_SLOT,
-                        mana,
                         &config.mana,
                         mana_binding,
                         &mut self.mana_state,
-                        &locks,
-                        &charges,
-                        input_safe,
-                    )?;
+                        sample,
+                        &mut sample_fresh,
+                    )
+                })();
+                match flask_result {
+                    Ok(()) => {}
+                    Err(DispatchError::Validation(error)) => return Ok(self.bad_sample(error)),
+                    Err(DispatchError::Input(error)) => return Err(error),
                 }
                 match self.custom_rules.tick_poe2(Poe2RuleTick {
                     process,
@@ -507,55 +556,90 @@ fn ci_like_defense(health: VitalPool, energy_shield: Option<VitalPool>) -> bool 
     health.total == 1 && energy_shield.is_some_and(|es| es.total > 0)
 }
 
+#[derive(Clone, Copy)]
+struct FlaskSample {
+    vitals: LiveVitals,
+    locks: FlaskLocks,
+    charges: FlaskChargeSnapshot,
+}
+
+struct FlaskUse {
+    percent: f32,
+    charges: FlaskChargeState,
+}
+
+fn recovery_percent(slot: usize, flask: &FlaskConfig, vitals: LiveVitals) -> Option<f32> {
+    if !flask.enabled || player_is_dead(vitals.health) {
+        return None;
+    }
+    let pool = match slot {
+        LIFE_FLASK_SLOT if !ci_like_defense(vitals.health, vitals.energy_shield) => vitals.health,
+        MANA_FLASK_SLOT => vitals.mana?,
+        _ => return None,
+    };
+    let percent = pool.percentage()?;
+    (percent <= flask.threshold_percent).then_some(percent)
+}
+
+fn verify_recovery_flask(
+    slot: usize,
+    flask: &FlaskConfig,
+    expected: FlaskChargeState,
+    current: FlaskSample,
+) -> Option<FlaskUse> {
+    let percent = recovery_percent(slot, flask, current.vitals)?;
+    if rule_flask_blocker(slot, current.vitals, current.locks, current.charges).is_some() {
+        return None;
+    }
+    let charges = current.charges.slots[slot]?;
+    if (charges.inventory_item, charges.item_entity)
+        != (expected.inventory_item, expected.item_entity)
+    {
+        return None;
+    }
+    Some(FlaskUse { percent, charges })
+}
+
 #[allow(clippy::too_many_arguments)]
 fn maybe_fire(
     process: &Process,
     label: &str,
     slot: usize,
-    pool: VitalPool,
     flask: &FlaskConfig,
     binding: KeyBinding,
     state: &mut FlaskState,
-    locks: &FlaskLocks,
-    charges: &FlaskChargeSnapshot,
-    input_safe: impl FnOnce() -> bool,
-) -> io::Result<()> {
-    if !flask.enabled {
+    sample: FlaskSample,
+    sample_fresh: impl FnOnce() -> io::Result<Option<FlaskSample>>,
+) -> Result<(), DispatchError> {
+    if recovery_percent(slot, flask, sample.vitals).is_none() {
+        state.clear_block_notice();
         return Ok(());
     }
 
-    let Some(percent) = pool.percentage() else {
-        return Ok(());
-    };
-    if percent > flask.threshold_percent {
-        state.charge_block_reported = false;
+    if sample.locks.slots[slot] || !state.ready() {
         return Ok(());
     }
 
-    if locks.slots[slot] || !state.ready() {
-        return Ok(());
-    }
-
-    let charge_state = charges.slots.get(slot).copied().flatten();
+    let charge_state = sample.charges.slots.get(slot).copied().flatten();
     if !flask_has_usable_charges(label, slot, charge_state, state) {
         return Ok(());
     }
     let charge_state = charge_state.expect("usable charge state must exist");
 
-    // All game policies send through the shared action executor. PoE2's
-    // preexisting checks above remain its decision policy; the executor
-    // additionally refuses input if the selected game lost focus.
+    // The tick sample only selects a candidate. Recheck its threshold, effect,
+    // charges and item identity in the dispatcher's focus-guarded preflight.
     let outcome = dispatch(process, ActionRequest::flask(slot, binding), || {
-        Ok(input_safe().then_some(()))
-    })
-    .map_err(DispatchError::into_io)?;
-    if let Dispatch::Sent { .. } = outcome {
+        Ok(sample_fresh()?
+            .and_then(|fresh| verify_recovery_flask(slot, flask, charge_state, fresh)))
+    })?;
+    if let Dispatch::Sent { validated, .. } = outcome {
         println!(
-            "{label} flask: {:.1}% -> {} (charges {}/{})",
-            percent,
+            "{label} flask: {:.1}% <= {:.1}% -> {} (charges {}/{})",
+            validated.percent,
+            flask.threshold_percent,
             binding.label(),
-            charge_state.current,
-            charge_state.per_use
+            validated.charges.current,
+            validated.charges.per_use
         );
         state.mark_fired();
     }
@@ -597,92 +681,4 @@ fn flask_has_usable_charges(
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn pool(current: i32, total: i32) -> VitalPool {
-        VitalPool {
-            current,
-            total,
-            reserved_flat: 0,
-            reserved_fraction: 0,
-        }
-    }
-
-    #[test]
-    fn post_send_guard_blocks_immediate_repeat_and_clears_notice() {
-        let mut state = FlaskState::new();
-        assert!(state.ready());
-        state.charge_block_reported = true;
-
-        state.mark_fired();
-        assert!(!state.ready());
-        assert!(!state.charge_block_reported);
-    }
-
-    #[test]
-    fn death_uses_current_life_not_total_life() {
-        assert!(player_is_dead(pool(0, 675)));
-        assert!(player_is_dead(pool(-1, 675)));
-        assert!(!player_is_dead(pool(1, 1)));
-    }
-
-    #[test]
-    fn ci_like_requires_one_total_life_and_energy_shield() {
-        assert!(ci_like_defense(pool(1, 1), Some(pool(2500, 3000))));
-        assert!(!ci_like_defense(pool(1, 675), Some(pool(2500, 3000))));
-        assert!(!ci_like_defense(pool(1, 1), Some(pool(0, 0))));
-        assert!(!ci_like_defense(pool(1, 1), None));
-    }
-
-    #[test]
-    fn depleted_energy_shield_still_counts_as_ci_like() {
-        assert!(ci_like_defense(pool(1, 1), Some(pool(0, 3000))));
-    }
-
-    #[test]
-    fn custom_flasks_require_the_correct_slot_pool_charges_and_effect_state() {
-        let mut vitals = LiveVitals {
-            health: pool(200, 200),
-            mana: Some(pool(100, 100)),
-            energy_shield: None,
-        };
-        let flask = FlaskChargeState {
-            inventory_item: 1,
-            item_entity: 2,
-            charges_component: 3,
-            current: 10,
-            per_use: 10,
-        };
-        let locks = FlaskLocks {
-            slots: [false, true],
-        };
-        let mut charges = FlaskChargeSnapshot {
-            slots: [Some(flask); 2],
-        };
-        assert_eq!(rule_flask_blocker(0, vitals, locks, charges), None);
-        assert_eq!(
-            rule_flask_blocker(1, vitals, locks, charges),
-            Some("Flask effect already active")
-        );
-        assert!(rule_flask_blocker(2, vitals, locks, charges).is_some());
-        vitals.mana = None;
-        assert_eq!(
-            rule_flask_blocker(1, vitals, locks, charges),
-            Some("Mana pool unavailable")
-        );
-        charges.slots[0] = Some(FlaskChargeState {
-            current: 9,
-            ..flask
-        });
-        assert_eq!(
-            rule_flask_blocker(0, vitals, locks, charges),
-            Some("Not enough charges")
-        );
-        charges.slots[0] = None;
-        assert_eq!(
-            rule_flask_blocker(0, vitals, locks, charges),
-            Some("No usable flask in this slot")
-        );
-    }
-}
+mod tests;

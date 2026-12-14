@@ -1,5 +1,5 @@
 # Skill display facts from Path of Building. Game data © Grinding Gear Games.
-# https://github.com/PathOfBuildingCommunity/PathOfBuilding-PoE2/blob/601768bd105869618c3d6581b883e5d7aeec91b2/src/Data/Gems.lua
+# https://github.com/PathOfBuildingCommunity/PathOfBuilding-PoE2/blob/591a6aab85ae331a808db0cce5ae8a8228100579/src/Data/Gems.lua
 # Lowercase GrantedEffect ID, English name, UI gem color.
 acidicconcoctionplayer	Acidic Concoction	4
 alchemistsboonplayer	Alchemist's Boon	2
@@ -8,70 +8,135 @@ amazontriggerelementalsurgeplayer	Elemental Surge	4
 ancestralcryplayer	Ancestral Cry	1
 ancestralspiritsplayer	Ancestral Spirits	4
 ancestralwarriortotemplayer	Ancestral Warrior Totem	1
+anchordropplayer	Anchor Drop	1
 ancientgiftsplayer	Wildwood's Gifts	4
 animusexchangeplayer	Animus Exchange	4
 apocalypseplayer	Apocalypse	4
+arcaneparryplayer	Arcane Parry	0
 archmageplayer	Archmage	3
 archonofchayulaplayer	Archon of Chayula	4
 arcplayer	Arc	3
 arcticarmourplayer	Arctic Armour	3
+arcticcycloneplayer	Arctic Cyclone	0
+arctictombplayer	Arctic Tomb	4
 armourbreakerplayer	Armour Breaker	1
 armourpiercingboltsammoplayer	Armour Piercing Rounds	0
+arohonguibloodmoonplayer	Arohongui's Bloodmoon	3
 artilleryballistaplayer	Artillery Ballista	0
+assassinsmarkplayer	Assassin's Mark	4
 attritionplayer	Attrition	0
 azmerianswarmplayer	Azmerian Swarms	4
 balllightningplayer	Ball Lightning	3
 barkskinplayer	Barkskin	0
 barrageplayer	Barrage	2
+bastionoflightplayer	Bastion of Light	4
+batwingbrumeplayer	Batwing Brume	4
 bearfuryofthemountainplayer	Fury of the Mountain	0
 bearmaulplayer	Maul	4
 bearrampageplayer	Rampage	0
+beetleswarmplayer	Beetle Swarm	4
 berserkplayer	Berserk	1
 bitterdeadplayer	Bitter Dead	4
 blackpowderblitzreservationplayer	Black Powder Blitz	4
+bladeconduitplayer	Blade Conduit	0
+bladeofnightplayer	Blade of Night	0
+bladeplungeplayer	Blade Plunge	0
+bladevortexplayer	Blade Vortex	0
 blasphemyplayer	Blasphemy	3
+blazingglareplayer	Blazing Glare	4
+blazingvortexplayer	Blazing Vortex	2
 bleedingconcoctionplayer	Bleeding Concoction	4
+blessingoflunarisplayer	Blessing of Lunaris	0
 blinkreservationplayer	Blink	3
+blinksandplayer	Sand Blink	4
 bloodboilplayer	Blood Boil	4
+bloodharvestreservationplayer	Feasting Blade	4
 bloodhoundsmarkplayer	Bloodhound's Mark	2
 bloodhuntplayer	Blood Hunt	2
+bloodrageplayer	Blood Rage	0
+bloodsacrificeplayer	Blood Sacrifice	4
+bloodstalkerplayer	Bloodstalker	4
 boneblastplayer	Bone Blast	3
 bonecageplayer	Bone Cage	3
 boneofferingplayer	Bone Offering	3
 boneshatterplayer	Boneshatter	1
+bonespearfieldplayer	Bonespear Field	2
 bonestormplayer	Bonestorm	3
 briarpatchplayer	Briarpatch	0
+brinerotconduitplayer	Conduit of the Stormy Seas	4
+bunkerbusterplayer	Bunkerbuster	4
+byrnabastornadocoldplayer	Storm Caster	4
+byrnabastornadolightningplayer	Storm Caster	4
+cadigansmasterworkplayer	Cadigan's Masterwork	4
+candlemakersincinerateplayer	Candlemaker's Incinerate	3
+channelledbloodiedbladeplayer	Bloodied Blade	0
+channelledsandscourplayer	Sand Scour	0
 chaosspeartriggerchaossurgeplayer	Chaotic Surge	4
+chargedflamereservationplayer	Chargedflame	4
+chargedslashplayer	Charged Slash	0
 chargedstaffplayer	Charged Staff	0
 chargeregulationplayer	Charge Regulation	0
+chayulaclonebodyswapplayer	Dreamer's Path	4
+chayulacloneplayer	Keeper of the Flame	4
+chayulasgraspplayer	Chayula's Grasp	4
+cloakofdarknessplayer	Cloak of Darkness	0
 clustergrenadeplayer	Cluster Grenade	0
+clustertrapthrowplayer	Cluster Trap	0
+cobralashplayer	Cobra Lash	0
 coilingboltsplayer	Coiling Bolts	3
 combatfrenzyplayer	Combat Frenzy	2
 cometplayer	Comet	3
+commandsquireleapslamplayer	Rapid Reposition	4
+commandsquireshieldwallplayer	Bolstered Bulwark	4
+commandsquirewarcryplayer	Fervent Cry	4
+concussivetrapthrowplayer	Concussive Trap	0
 conductiverunesplayer	Conductive Runes	4
 contagionplayer	Contagion	3
+contingencyplanplayer	Contingency Plan	0
 convalescenceplayer	Convalescence	3
 corpsebeetlesplayer	Kelari's Malediction	4
 corpsecloudplayer	Decompose	3
+corpsewadecorpsecloudplayer	Decompose	4
+covenantofbeidatplayer	Covenant of Beidat	4
+covenantofghorrplayer	Covenant of Ghorr	4
+covenantofktashplayer	Covenant of K'Tash	4
 cracklingpalmplayer	Crackling Palm	4
 crossbowrequiemammoplayer	Requiem	4
+crushingearthplayer	Crushing Earth	3
 crushingfearplayer	Crushing Fear	4
 culltheweakplayer	Cull The Weak	2
+culturalbannerezomyteplayer	Ezomyte Standard	4
+culturalbannerkalguurplayer	Kalguuran Standard	4
+culturalbannerkaruiplayer	Karui Standard	4
+culturalbannermarakethplayer	Maraketh Standard	4
+culturalbannervaalplayer	Vaal Standard	4
 curseofrepulsionplayer	Repulsion	4
+curtaincallplayer	Curtain Call	4
+cycloneplayer	Cyclone	0
+dancingmiragesplayer	Dancing Mirages	4
 darkeffigyplayer	Dark Effigy	3
+deadringerplayer	Dead Ringer	3
 defiancebannerreservationplayer	Defiance Banner	0
 demonformplayer	Demon Form	4
+demonmagusplayer	Demon Magus	4
 despairplayer	Despair	3
 destructivelinkskeletonbombadierminion	Detonate Minion	2
 detonatedeadplayer	Detonate Dead	3
 detonatelivingplayer	Detonate Living	4
+detonateplayer	Detonate	0
 detonatingarrowplayer	Detonating Arrow	2
 disciplineplayer	Discipline	0
 disengageplayer	Disengage	2
+dominateplayer	Dominate	4
 dreadbannerreservationplayer	Dread Banner	0
+duplicityplayer	Duplicity	0
 earthquakeplayer	Earthquake	1
+earthrendplayer	Earthrend	0
 earthshatterplayer	Earthshatter	1
+echoingstrikesplayer	Echoing Strikes	0
+eclipseplayer	Eclipse	0
 electrocutingarrowplayer	Electrocuting Arrow	2
+electrocutiontrapthrowplayer	Electrocution Trap	0
 elementalconfluxplayer	Elemental Conflux	3
 elementalexpressiontriggeredplayer	Elemental Expression	4
 elementalstormplayer	Elemental Storm	4
@@ -79,14 +144,22 @@ elementalsunderingplayer	Elemental Sundering	2
 elementalweaknessplayer	Elemental Weakness	3
 emberfusilladeplayer	Ember Fusillade	3
 emergencyreloadplayer	Emergency Reload	0
+empoweredmedallionplayer	Empower Medallion	4
 encaseinjadeplayer	Encase in Jade	4
+enduringlegacyreservationplayer	Enduring Legacy	4
 enervatingnovaplayer	Enervating Nova	3
 enfeebleplayer	Enfeeble	3
+engageplayer	Engage	0
+engulfedindarknessfromhitwithchaosskillsplayer	Engulf in Darkness	4
 entangleplayer	Entangle	0
 escapeshotplayer	Escape Shot	2
 essencedrainplayer	Essence Drain	3
+eternalmanatempestplayer	Mana Battery	3
 eternalmarchplayer	Eternal March	4
 eternalrageplayer	Eternal Rage	1
+eternalscreamsplayer	Eternal Screams	4
+etherealknivesplayer	Ethereal Knives	0
+eviscerateplayer	Eviscerate	0
 explodingpoisontoadplayer	Bursting Fen Toad	4
 explosiveconcoctionplayer	Explosive Concoction	4
 explosivegrenadeplayer	Explosive Grenade	0
@@ -96,13 +169,17 @@ explosivetransmutationplayer	Explosive Transmutation	4
 exsanguinateplayer	Exsanguinate	3
 eyeofwinterplayer	Eye of Winter	3
 fallingthunderplayer	Falling Thunder	0
+fangsofagnardivideplayer	Fangs of Agnar	0
 fangsoffrostplayer	Fangs of Frost	2
 feastoffleshplayer	Feast of Flesh	3
 ferociousroarmetaplayer	Ferocious Roar	0
 fireballplayer	Fireball	3
 fireboltplayer	Firebolt	3
 firestormplayer	Firestorm	3
+firetrapthrowplayer	Fire Trap	0
 flameblastplayer	Flameblast	3
+flameeffigyplayer	Burning Effigy	3
+flamewalkerplayer	Flamewalker	4
 flamewallplayer	Flame Wall	3
 flashgrenadeplayer	Flash Grenade	0
 flickerstrikeplayer	Flicker Strike	0
@@ -113,29 +190,38 @@ fragmentsofthepastplayer	Fragments Of The Past	4
 freezingmarkplayer	Freezing Mark	0
 freezingsalvoplayer	Freezing Salvo	2
 freezingshardsplayer	Freezing Shards	3
+freezingtrapthrowplayer	Freezing Trap	0
 frostboltplayer	Frostbolt	3
 frostbombplayer	Frost Bomb	3
 frostdartsplayer	Frost Darts	3
 frostflamenovaplayer	Frostflame Nova	4
+frostflamereservationplayer	Frostflame	4
 frostwallplayer	Frost Wall	3
 frozenlocusplayer	Frozen Locus	0
 fulminatingconcoctionplayer	Fulminating Concoction	4
 fulminationplayer	Fulmination	3
+fungalterrainplayer	Fungal Terrain	3
 furiousslamplayer	Furious Slam	0
 futurepastplayer	Future-Past	4
 galestrikeplayer	Wind Blast	0
 galvanicfieldbuffplayer	Galvanic Field	3
-galvanicshardsammoplayer	Galvanic Shards	0
+galvanicroundsammoplayer	Galvanic Rounds	0
 gasarrowplayer	Gas Arrow	2
 gatheringstormplayer	Gathering Storm	0
 gelidpalmplayer	Gelid Palm	4
 geminisurgeplayer	Gemini Surge	4
+geyserplayer	Geyser	3
 ghostdanceplayer	Ghost Dance	0
 glacialboltammoplayer	Glacial Bolt	0
 glacialcascadeplayer	Glacial Cascade	0
 glaciallanceplayer	Glacial Lance	2
+gladiatorsprowessplayer	Gladiator's Prowess	0
+gravenstakesammoplayer	Graven Stakes	4
+grimbargainplayer	Grim Bargain	0
 grimfeastplayer	Grim Feast	3
 grimpillarsplayer	Grim Pillars	4
+guillotinedropplayer	Guillotine	1
+haemorrhageplayer	Haemorrhage	0
 hailstormroundsammoplayer	Hailstorm Rounds	0
 hammerofthegodsplayer	Hammer of the Gods	1
 handofchayulaplayer	Hand of Chayula	0
@@ -143,6 +229,7 @@ harbingerofmadnessplayer	Harbinger of Madness	4
 heartoficeplayer	Heart of Ice	3
 heraldofashplayer	Herald of Ash	1
 heraldofbloodplayer	Herald of Blood	0
+heraldofchayulaplayer	Herald of Chayula	4
 heraldoficeplayer	Herald of Ice	0
 heraldofplagueplayer	Herald of Plague	2
 heraldofthunderplayer	Herald of Thunder	2
@@ -153,6 +240,8 @@ hiswinnowingflameplayer	His Winnowing Flame	3
 hollowfocusplayer	Hollow Focus	4
 hollowresonanceplayer	Hollow Resonance	4
 hollowshellplayer	Hollow Shell	4
+holyflamelinkplayer	Holyflame Link	4
+honourboundbladeempowermentplayer	Honourbound Blade	4
 hyenacackleplayer	Cackling Companions	4
 icefragmentsplayer	Ice Fragments	4
 icenovaplayer	Ice Nova	3
@@ -161,17 +250,26 @@ iceshotplayer	Ice Shot	2
 icestormplayer	Icestorm	3
 icestrikeplayer	Ice Strike	0
 icetippedarrowsplayer	Ice-Tipped Arrows	2
+idlehandsplayer	Idle Hands	4
 impurityplayer	Impurity	0
 incendiaryshotammoplayer	Incendiary Shot	0
 incinerateplayer	Incinerate	3
 inevitableagonyplayer	Inevitable Agony	4
 infernalcryplayer	Infernal Cry	1
+infernalstepplayer	Infernal Step	4
+intimidateplayer	Intimidate	0
 intothebreachplayer	Into the Breach	4
+intotheshadowsplayer	Into The Shadows	4
 ironwardplayer	Iron Ward	1
+izarosprototypeplayer	Izaro's Prototype	4
+jaggededgeplayer	Jagged Edge	0
 killingpalmplayer	Killing Palm	0
+kineticoverloadplayer	Kinetic Overload	4
 leapslamplayer	Leap Slam	1
+leechbearerplayer	Blood Reservoir	4
 leylinesplayer	Leylines	4
 liferemnantsplayer	Life Remnants	4
+lightlessstalkerplayer	Lightless Stalker	4
 lightningarrowplayer	Lightning Arrow	2
 lightningboltplayer	Lightning Bolt	3
 lightningconduitplayer	Lightning Conduit	3
@@ -184,6 +282,7 @@ lunarassaultplayer	Lunar Assault	0
 magmabarrierplayer	Magma Barrier	1
 magneticsalvoplayer	Magnetic Salvo	2
 maliceplayer	Malice	0
+maligarosperfectionplayer	Maligaro's Extraction	4
 manadrainplayer	Mana Drain	3
 manaremnantsplayer	Mana Remnants	3
 manatempestplayer	Mana Tempest	3
@@ -191,14 +290,20 @@ manifestweaponplayer	Manifest Weapon	4
 mantraofdestructionplayer	Mantra of Destruction	0
 meditateplayer	Meditate	4
 melee1hmaceplayer	Mace Strike	4
+melee1hswordplayer	Sword Slash	4
 melee2hmaceplayer	Mace Strike	4
+melee2hswordplayer	Sword Slash	4
 meleebowplayer	Bow Shot	4
 meleecrossbowplayer	Crossbow Shot	4
+meleedaggerdaggerplayer	Dagger Stab	4
+meleedaggerplayer	Dagger Stab	4
 meleegrenadelauncherplayer	Grenade	4
 meleemacemaceplayer	Mace Strike	4
 meleequarterstaffplayer	Quarterstaff Strike	4
 meleespearoffhandplayer	Spear Stab	4
 meleespearplayer	Spear Stab	4
+meleeswordshieldplayer	Sword Slash	4
+meleeswordswordplayer	Sword Slash	4
 metaanimussplintersplayer	Animus Splinters	4
 metabarrierinvocationplayer	Barrier Invocation	0
 metacastcurseonblockplayer	Curse on Block	0
@@ -216,7 +321,7 @@ metadeadeyemarksplayer	Called Shots	4
 metaelementalinvocationplayer	Elemental Invocation	0
 metaferalinvocationplayer	Feral Invocation	0
 metahollowformplayer	Hollow Form	4
-metamiragearcherplayer	Mirage Archer	2
+metamiragearcherplayer	Projected Mirage	2
 metamiragedeadeyeplayer	Mirage Deadeye	4
 metamortarcannonplayer	Mortar Cannon	0
 metareapersinvocationplayer	Reaper's Invocation	0
@@ -226,22 +331,37 @@ midnightstarplayer	Midnight Zenith	4
 mirrorofrefractionplayer	Mirror of Refraction	3
 moltenblastplayer	Molten Blast	1
 moltencrashplayer	Molten Crash	4
+moltenforgefallplayer	Molten Forge	1
 momentofvulnerabilityplayer	Moment of Vulnerability	4
+mountedchargeplayer	Liberator's Chariot	4
+mutewindtempestplayer	Tempest of the Snowy Peaks	4
 nightfallsoaringmidnightplayer	Soaring Midnight	4
+nightmareplayer	Nightmare	0
+nulltrapthrowplayer	Null Trap	0
+oakswornflameplayer	Oaksworn Flame	4
 oilbarrageplayer	Oil Barrage	0
 oilgrenadeplayer	Oil Grenade	0
 orbofstormsplayer	Orb of Storms	3
 overwhelmingpresenceplayer	Overwhelming Presence	1
 painofferingplayer	Pain Offering	3
+parrydaggerplayer	Parry	4
 parryplayer	Parry	4
+parryswordplayer	Parry	4
+parryswordtwohandplayer	Parry	4
+perfectdrawplayer	Perfect Draw	4
+perfectsquallplayer	Perfect Squall	4
 perfectstrikeplayer	Perfect Strike	1
+perforateplayer	Perforate	0
 permafrostboltsammoplayer	Permafrost Bolts	0
+pestilentvolleyplayer	Pestilent Volley	0
 phantasmalarrowplayer	Phantasmal Arrow	4
 pinnacleofpowerplayer	Pinnacle of Power	4
 plaguebearerplayer	Plague Bearer	2
 plasmablastammoplayer	Plasma Blast	0
 poisonburstarrowplayer	Poisonburst Arrow	2
+poisontrapthrowplayer	Poison Trap	0
 poweredbyverisiumplayer	Powered by Verisium	4
+powerleylinesplayer	Power Leylines	4
 powersiphonplayer	Power Siphon	3
 primalbountyplayer	Primal Bounty	4
 primalstrikesplayer	Primal Strikes	2
@@ -249,16 +369,26 @@ profaneritualplayer	Profane Ritual	3
 purityoffireplayer	Purity of Fire	0
 purityoficeplayer	Purity of Ice	0
 purityoflightningplayer	Purity of Lightning	0
+pyromanticpactplayer	Pyromantic Pact	4
+radianceplayer	Radiance	4
 ragingspiritsplayer	Raging Spirits	3
 rainofarrowsplayer	Rain of Arrows	2
 rainofbladesplayer	Rain of Blades	4
+rainofsteelplayer	Rain of Steel	0
+raisehuskplayer	Raise Husk	3
 raisezombieplayer	Raise Zombie	3
 rakeplayer	Rake	2
 rapidassaultplayer	Rapid Assault	2
 rapidshotammoplayer	Rapid Shot	0
 ravenousswarmplayer	Ravenous Swarm	3
 reapplayer	Reap	3
+redbladeforgeplayer	Forge of the Molten One	4
+redirectionplayer	Redirection	4
+reflectionplayer	Reflection	4
 refutationplayer	Refutation	4
+releasedartsplayer	Dart Traps	4
+releasetoxinsplayer	Release Toxins	4
+rendingdashplayer	Rending Dash	0
 resonatingshieldplayer	Resonating Shield	1
 rhoamountplayer	Rhoa Mount	2
 righteousdescentplayer	Righteous Descent	4
@@ -269,34 +399,57 @@ runicreprieveplayer	Runic Reprieve	4
 runictemperingplayer	Runic Tempering	4
 sacredgroundplayer	Rite of Restoration	4
 sacrificeplayer	Sacrifice	3
+sandblastplayer	Sandblast	0
+sanddiskplayer	Sand of the Dunes	4
 sanguinerevelryplayer	Sanguine Revelry	4
 savagefuryplayer	Savage Fury	0
+scapegoatplayer	Scapegoat	4
 scatteringcalamityplayer	His Scattering Calamity	3
 scavengedplatingplayer	Scavenged Plating	1
+scrapcollectorplayer	Scrap Collector	0
+seethingmetalreservationplayer	Seething Metal	0
 seismiccryplayer	Seismic Cry	1
+selfsacrificeplayer	Self Sacrifice	4
+serpentbearerplayer	Serpent Bearer	2
+shadowassaultplayer	Shadow Assault	0
+shadowextractionplayer	Shadow Extraction	0
+shadowillusionplayer	Shadow Illusion	4
+shadowstepplayer	Shadowstep	4
+shardofwinterplayer	Shard of Winter	3
 shardscavengerplayer	Shard Scavenger	0
 shatteringconcoctionplayer	Shattering Concoction	4
 shatteringpalmplayer	Shattering Palm	0
 shatteringspiteplayer	Shattering Spite	4
 shieldblockplayer	Raise Shield	4
 shieldchargeplayer	Shield Charge	1
+shieldthrowplayer	Shield Throw	0
 shieldwallplayer	Shield Wall	1
-shockburstroundsammoplayer	Shockburst Rounds	0
+shockandaweplayer	Shock and Awe	0
+shockburstshardsammoplayer	Shockburst Shards	0
 shockchainarrowplayer	Shockchain Arrow	2
 shockgrenadeplayer	Voltaic Grenade	0
 shockwavetotemplayer	Shockwave Totem	1
+shrapneltrapthrowplayer	Shrapnel Trap	4
+shroudplayer	Shroud	0
 siegeballistaplayer	Siege Ballista	0
 siegecascadeammoplayer	Siege Cascade	0
+siegeofsandsplayer	Siege of Sands	4
+siegeoftimeplayer	Siege of Time	4
 sigilofpowerplayer	Sigil of Power	3
 siphonelementsplayer	Siphon Elements	3
 siphoningstrikeplayer	Siphoning Strike	0
+sirensscalesplayer	Siren's Scales	4
+skewerplayer	Skewer	0
 skyfallplayer	Skyfall	4
+slicingwindsplayer	Slicing Winds	0
 smashtosmithereensplayer	Smash to Smithereens	4
 snapplayer	Snap	3
 snipeplayer	Snipe	2
 snipersmarkplayer	Sniper's Mark	2
 solarorbplayer	Solar Orb	3
 sorcerywardplayer	Sorcery Ward	4
+soulcrystalplayer	Soul Crystal: {0}	3
+soulextractionplayer	Soul Extraction	3
 soulofferingplayer	Soul Offering	3
 soulrendplayer	Soulrend	3
 sparkplayer	Spark	3
@@ -304,15 +457,20 @@ spearfieldplayer	Spearfield	2
 spearofsolarisplayer	Spear of Solaris	2
 spearthrowplayer	Spear Throw	4
 spiralvolleyplayer	Spiral Volley	2
+spiritsofsoleraiplayer	Spirits of Solerai	3
 spiritvesselplayer	Spirit Vessel	4
+squirecompanionplayer	Summon Squire	4
 staffconsecrateplayer	Consecrate	0
 staggeringpalmplayer	Staggering Palm	0
 stampedeplayer	Stampede	1
 starbornonslaughtplayer	Starborn Onslaught	4
+stonewardplayer	Stone Ward	4
 stormblastboltsammoplayer	Stormblast Bolts	0
 stormcallerarrowplayer	Stormcaller Arrow	2
+stormhuntplayer	Stormhunt	4
 stormlanceplayer	Storm Lance	2
 stormwaveplayer	Storm Wave	0
+sulphitegrenadeplayer	Sulphite Grenade	0
 summonazmerianwolfplayer	Azmerian Wolf	4
 summonbeastplayer	Companion: {0}	2
 summonfiredjinnplayer	Ruzhan, the Blazing Sword	4
@@ -329,19 +487,25 @@ summonskeletalsnipersplayer	Skeletal Sniper	3
 summonskeletalstormmagesplayer	Skeletal Storm Mage	3
 summonskeletalwarriorsplayer	Skeletal Warrior	3
 summonspectreplayer	Spectre: {0}	3
-summonspiralingconspiracyplayer	Spiraling Conspiracy	3
+summonspiralingconspiracyplayer	Spiralling Conspiracy	3
+summonspiritofngamahuplayer	Spirit of Ngamahu	4
 summonwaterdjinnplayer	Navira, the Last Mirage	4
 sunderplayer	Sunder	1
 superchargedslamplayer	Supercharged Slam	1
 supportarmourexplosionplayer	Armour Explosion	4
+supportarmourimplosionplayer	Armour Implosion	4
 supportbattershoutplayer	Battershout	4
+supportbladeeruptionplayer	Blade Eruption	4
+supportbloodnovaplayer	Sevira's Devotion	4
 supportboneshrapnelplayer	Bone Shrapnel	4
+supportbonespireplayer	Darktongue's Reproach	4
 supportbrambleslamplayer	Brambleslam	4
 supportburningrunesplayer	Burning Inscription	4
 supportburstingplagueplayer	Bursting Plague	4
 supportcaltropsplayer	Caltrops	4
 supportcatalysingelementsplayer	Catalysing Elements	4
 supportchargedmarkplayer	Charged Mark	4
+supportcloudofvipersplayer	Cloud Of Vipers	4
 supportconcussiverunesplayer	Concussive Runes	4
 supportcorruptingcryplayer	Corrupting Cry I	4
 supportcorruptingcryplayerthree	Paquate's Pact	4
@@ -351,39 +515,63 @@ supportcreepingchillplayer	Creeping Chill	4
 supportdeadlycurrentplayer	Coursing Current	4
 supportdeadlyresolveplayer	Deadly Resolve	4
 supportdecayinghexplayer	Decaying Hex	4
+supportdismemberplayer	Dismember I	4
+supportdismemberplayertwo	Dismember II	4
 supportdoedresundoingplayer	Doedre's Undoing	4
 supportelementaldischargeplayer	Elemental Discharge	4
-supportempoweredsparksplayer	Empowered Sparks I	4
+supportempoweredsparksplayer	Charged Sparks	4
+supportempoweredsparksplayertwo	Polar Sparks	4
 supporteonyrsthunderplayer	Eonyr's Thunder	4
 supportexplosivegrowthplayer	Accelerated Growth	4
-supportexplosivegrowthplayertwo	Accelerated Growth II	4
-supportfantheflamesplayer	Fan The Flames	4
+supportexplosivegrowthplayertwo	Malignant Growth	4
+supportexplosiveretreatplayer	Explosive Retreat	4
+supportfantheflamesplayer	Fan The Flames I	4
 supportfantheflamesplayertwo	Fan The Flames II	4
 supportfierydeathplayer	Fiery Death	4
 supportfistofkalguurplayer	Fist Of Kalguur	4
 supportflamepillarplayer	Flame Pillar	4
 supportfrozenspiteplayer	Frozen Spite	4
+supportgougeplayer	Gouge	4
+supportgroundingrodplayer	Grounding Rod	4
 supporthaemocrystalsplayer	Haemocrystals	4
 supporthardytotemsplayerthree	Tawhoa's Tending	4
 supporthayoxisbindingplayer	Hayoxi's Fulmination	4
+supportimpalingbladeplayer	Impaling Blade I	4
+supportimpalingbladeplayerthree	Impaling Blade III	4
+supportimpalingbladeplayertwo	Impaling Blade II	4
+supportimpendingdoomtwoplayer	Imminent Doom	4
+supportinfernalempowermentplayer	Infernal Empowerment	4
 supportingfireplayer	Supporting Fire	4
 supportknockbackwaveplayer	Wind Wave	4
-supportlivinglightningplayer	Living Lightning	4
+supportlivinglightningplayer	Living Lightning I	4
 supportlivinglightningplayertwo	Living Lightning II	4
+supportlunarbombardmentplayer	Lunar Bombardment	4
+supportlundarasgaleplayer	Lundara's Gale	4
 supportmanaflareplayer	Mana Flare	4
+supportmanaflaretwoplayer	Mana Burst	4
 supportmorrigansinsight	Morrigan's Insight	4
-supportpoisonspores	Poison Spores	4
+supportoverchannelplayer	Overchannel	4
+supportpoisonsporesplayer	Poison Spores	4
 supportquillburstplayer	Quill Burst	4
+supportreprieveplayer	Reprieve	4
 supportruneforgedbladesplayer	Runeforged Blades	4
+supportseviraswrathplayer	Greatwolf's Bane	4
 supportshockingriftplayer	Electromagnetism	4
 supportskitteringstoneplayer	Skittering Stone I	4
 supportskitteringstoneplayertwo	Skittering Stone II	4
+supportsoleraisspiteplayer	Solerai's Spite	4
+supportsplinteringiceplayer	Splintering Ice	4
 supportstaticshocksplayer	Static Shocks	4
 supportstompinggroundplayer	Stomping Ground	4
 supporttrickstersshardplayer	Trickster's Shard	4
+supportvolatileshadesplayer	Volatile Shades	4
 supportvolcaniceruptionplayer	Volcanic Eruption	4
+supportwastinghexplayer	Wasting Hex	4
 supportxibaquasrendingplayer	Xibaqua's Rending	4
+suspendintimeplayer	Suspend in Time	4
 tamebeastplayer	Tame Beast	2
+tasalioschargeplayer	Tasalio's Charge	4
+tearthroughrealityplayer	Tear Through Reality	4
 temperweaponplayer	Temper Weapon	4
 tempestbellplayer	Tempest Bell	0
 tempestflurryplayer	Tempest Flurry	0
@@ -402,8 +590,21 @@ toxicdomainplayer	Toxic Domain	2
 toxicgrenadeplayer	Gas Grenade	0
 toxicgrowthplayer	Toxic Growth	2
 trailofcaltropsplayer	Trail of Caltrops	2
+transienceplayer	Transience	0
+trapconduitbeamplayer	Conduit	4
 triggeredabyssalapparitionplayer	Abyssal Apparition	4
+triggeredbloodmooncrystalplayer	Bloodmoon Crystals	4
+triggeredbloodnovafromlifeflaskplayer	Blood Nova	4
+triggeredburiedbladefromfrenzychargeplayer	Buried Blade	4
+triggeredfleshchunksonkillplayer	Flesh Chunks	4
+triggeredimpalingbladeonstunplayer	Impaling Blade	4
 triggeredmoltenshowerplayer	Molten Shower	4
+triggeredmoonbeamfrompowerchargeplayer	Moonbeams	4
+triggeredmountainswakeplayer	Mountain's Wake	4
+triggeredsanddiskbloodgroundplayer	Blood Pool	4
+triggeredskitteringstoneonslamplayer	Skittering Stone	4
+triggeredthunderousimpactplayer	Thunderous Impact	4
+triggeredtoxicpustuleonpoisonplayer	Toxic Pustules	4
 trinityplayer	Trinity	0
 triskelioncascadeplayer	Triskelion Cascade	4
 twisterplayer	Twister	2
@@ -411,6 +612,8 @@ unboundavatarplayer	Unbound Avatar	4
 unearthplayer	Unearth	3
 uniqueatziriheraldplayer	Herald of the Royal Queen	4
 uniquebreachlightningboltplayer	Lightning Bolt	3
+uniqueduskvigiltriggeredblazingclusterplayer	Ember Fusillade	3
+uniqueearthboundtriggeredsparkplayer	Spark	3
 unleashplayer	Unleash	3
 valakoschargeplayer	Valako's Charge	4
 vaultingimpactplayer	Vaulting Impact	0
@@ -418,6 +621,8 @@ verisiummanifestationplayer	Verisium Manifestations	4
 vicioushexsupportplayer	Impending Doom	4
 viledisruptionplayer	His Vile Intrusion	3
 vinearrowplayer	Vine Arrow	2
+vipersbiteplayer	Viper's Bite	0
+viperstrikeplayer	Viper Strike	0
 virtuousbarrierplayer	Virtuous Barrier	4
 vividstampedeplayer	Vivid Stampede	4
 voidillusionplayer	Void Illusion	4
@@ -430,11 +635,18 @@ vulnerabilityplayer	Vulnerability	3
 walkingcalamityplayer	Walking Calamity	0
 warbannerreservationplayer	War Banner	0
 wardboundminionsplayer	Wardbound Minions	4
+warmthplayer	Warmth	4
 waveoffrostplayer	Wave of Frost	0
 weapongrantedchaosboltplayer	Chaos Bolt	3
+weaponmasterbloodlossreservationplayer	Blood of the Arena	4
+weaponmastertriggeredbladepillarplayer	Blades of the Blackguard	4
+weavertrapthrowplayer	Weaver's Trap	0
+werewolfpackplayer	Werewolf Pack	4
 whirlingassaultplayer	Whirling Assault	0
+whirlingbladesplayer	Whirling Blades	0
 whirlingslashplayer	Whirling Slash	2
 whirlwindlanceplayer	Whirlwind Lance	2
+whispersofthedamnedplayer	Whispers of the Damned	0
 wildprotectorplayer	Wild Protector	4
 winddancerplayer	Wind Dancer	2
 windserpentsfuryplayer	Wind Serpent's Fury	2
@@ -447,6 +659,7 @@ wolflunarblessingplayer	Lunar Blessing	0
 wolfpackplayer	Wolf Pack	0
 wolfpounceplayer	Pounce	0
 wolfshredplayer	Shred	4
+worldcutterplayer	Worldcutter	0
 wyverndevourplayer	Devour	0
 wyvernflamebreathplayer	Flame Breath	0
 wyvernrendplayer	Rend	4

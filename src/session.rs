@@ -157,6 +157,18 @@ impl GameSession {
         }
     }
 
+    pub(crate) fn poe1_enemy_buffs(
+        &mut self,
+        process: &Process,
+        radius: u16,
+        rarity: u8,
+    ) -> io::Result<crate::enemy_buffs::EnemyBuffs> {
+        match &mut self.reader {
+            Reader::Poe1(adapter) => adapter.enemy_buffs(process, radius, rarity),
+            Reader::Poe2(_) => Err(unsupported()),
+        }
+    }
+
     pub(crate) fn poe1_nearby_debug(
         &mut self,
         process: &Process,
@@ -186,6 +198,17 @@ impl GameSession {
         match &self.reader {
             Reader::Poe1(adapter) => adapter.deployment_counts(process),
             Reader::Poe2(_) => Err(unsupported()),
+        }
+    }
+
+    pub(crate) fn poe2_channelled(
+        &mut self,
+        process: &Process,
+        skill: &poe2::skills::Skill,
+    ) -> io::Result<bool> {
+        match &mut self.reader {
+            Reader::Poe2(adapter) => adapter.channelled(process, skill),
+            Reader::Poe1(_) => Err(unsupported()),
         }
     }
 

@@ -88,6 +88,13 @@ fields are documented in [PoE1 support](POE1_SUPPORT.md) and
 [`config.example.toml`](../config.example.toml); the latter is a legacy
 configuration example, not a complete profile.
 
+A custom skill action can set `hold = true` to opt into detected channelling.
+Omitting it preserves tap behavior. Input and flask actions cannot enable Hold.
+
+Nearby Enemies conditions may include an `enemy_buff` table with `enabled`,
+`id` and `present` fields. It defaults off for existing profiles. Disabling the
+filter retains its chosen ID and Present/Absent selection.
+
 The optional `custom_rules` section stores the master switch, rules, branches
 and condition groups for each profile. Older profiles default to an empty,
 disabled rule list. See [Custom rules](CUSTOM_RULES.md).

@@ -1,6 +1,97 @@
 use super::*;
 
 #[test]
+fn input_editor_records_buttons_and_persists_pressed_and_held_modes() {
+    use i_slint_backend_testing::ElementHandle;
+    use slint::platform::PointerEventButton;
+    use std::time::Duration;
+
+    let _slint = crate::tests::init_slint_test();
+    for game in [Game::Poe1, Game::Poe2] {
+        let path = std::env::temp_dir().join(format!(
+            "auto-flask-input-editor-{}-{game:?}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&path);
+        let mut state = Editor::open(path.clone(), &path.join("missing.toml")).unwrap();
+        state.store.select_game(game).unwrap();
+        state.game = game;
+        state.reload_selected().unwrap();
+        let ui = AppWindow::new().unwrap();
+        ui.window().set_size(slint::PhysicalSize::new(780, 720));
+        state.update_ui(&ui);
+        let editor = Rc::new(RefCell::new(state));
+        crate::bind_profile_editor(&ui, &editor);
+        crate::bind_field_input(&ui);
+        ui.set_page(4);
+        ui.show().unwrap();
+        ui.invoke_rule_command("new-rule".into());
+        ui.invoke_rule_edit("name".into(), "Input Guard".into());
+        let kind = ui
+            .get_rule_panel()
+            .kinds
+            .iter()
+            .position(|kind| kind == "Input")
+            .unwrap();
+        ui.invoke_rule_select("field".into(), kind as i32);
+        assert!(ui.get_rule_panel().input_condition);
+        assert!(
+            ui.get_rule_error_message().is_empty(),
+            "New inputs should not show an immediate error"
+        );
+        i_slint_backend_testing::mock_elapsed_time(Duration::ZERO);
+        let field = || {
+            ElementHandle::find_by_accessible_label(&ui, "Condition Input")
+                .next()
+                .unwrap()
+        };
+        field().mock_single_click(PointerEventButton::Left);
+        assert!(ui.global::<crate::FieldInputState>().get_input_focused());
+        field().mock_single_click(PointerEventButton::Back);
+        assert_eq!(ui.get_rule_panel().input_key, "Mouse 4");
+        assert!(!ui.global::<crate::FieldInputState>().get_input_focused());
+        field().mock_single_click(PointerEventButton::Left);
+        field().mock_single_click(PointerEventButton::Left);
+        assert_eq!(ui.get_rule_panel().input_key, "Left Click");
+        assert!(!ui.global::<crate::FieldInputState>().get_input_focused());
+        ui.invoke_rule_edit("input-key".into(), "Mouse 4".into());
+        ui.invoke_rule_select("mode".into(), 2);
+        assert_eq!(ui.get_rule_input_duration(), "500");
+        ui.invoke_rule_select("mode".into(), 3);
+        assert!(ui.get_rule_input_duration().is_empty());
+        ui.invoke_rule_edit("input-duration".into(), "750".into());
+        ui.invoke_rule_select("action-type".into(), 2);
+        ui.invoke_rule_edit("key".into(), "Shift+Mouse 5".into());
+        assert!(ui.get_rule_panel().input_action);
+        assert!(ElementHandle::find_by_accessible_label(&ui, "Cast Skill")
+            .next()
+            .is_none());
+        ui.invoke_save_settings();
+        assert!(!ui.get_dirty_settings(), "{}", ui.get_displayed_error());
+        let mut loaded = Editor::open(path.clone(), &path.join("missing.toml")).unwrap();
+        loaded.store.select_game(game).unwrap();
+        loaded.game = game;
+        loaded.reload_selected().unwrap();
+        let branch = &loaded.edit.config.custom_rules.rules[0].branches[0];
+        assert!(branch.action.input);
+        assert_eq!(
+            branch.action.binding().unwrap().unwrap().label(),
+            "Shift+Mouse 5"
+        );
+        let input = branch.groups[0].conditions[0].input.as_ref().unwrap();
+        assert_eq!(input.key, "Mouse 4");
+        assert_eq!(input.mode, InputMode::Pressed);
+        assert_eq!(input.duration_ms, 750);
+        ui.invoke_rule_edit("input-duration".into(), "bad".into());
+        assert_eq!(ui.get_rule_error_field(), "input-duration");
+        ui.invoke_rule_edit("input-duration".into(), "".into());
+        assert!(ui.get_rule_error_message().is_empty());
+        ui.hide().unwrap();
+        std::fs::remove_dir_all(path).unwrap();
+    }
+}
+
+#[test]
 fn flask_rule_round_trips_and_dry_run_identifies_each_failed_condition() {
     use i_slint_backend_testing::{AccessibleRole, ElementHandle};
     use poe2_auto_flask::rule_runtime::{FlaskInspection, MovementInspection};
@@ -96,6 +187,7 @@ fn flask_rule_round_trips_and_dry_run_identifies_each_failed_condition() {
         Ok(RuleInspection::DryRun {
             conditions: vec![vec![Some(20.0), Some(1.0)]],
             outcome: Match::No,
+            channelled: None,
             readiness: None,
             movement: Some(MovementInspection {
                 state: Some(MovementState::NotRunning),
@@ -207,7 +299,10 @@ fn verified_poe2_hotbar_key_updates_the_actual_rule_draft() {
         Game::Poe2,
         InspectionRequest::SkillBinding,
         branch,
-        Ok(RuleInspection::SkillBinding(Some(key))),
+        Ok(RuleInspection::SkillBinding {
+            binding: Some(key),
+            channelled: None,
+        }),
         &[],
     );
     assert_eq!(ui.get_rule_panel().key, "Q");
@@ -538,14 +633,346 @@ fn condition_picker_only_contains_conditions_for_the_selected_game() {
     let poe2 = labels(Game::Poe2);
     assert!(!poe1.contains(&"Runic Ward"));
     assert!(!poe1.contains(&"Rage"));
+    assert!(!poe1.contains(&"Darkness"));
     assert!(poe1.contains(&"Exerted Attacks"));
     assert!(poe2.contains(&"Runic Ward"));
     assert!(poe2.contains(&"Rage"));
+    assert!(poe2.contains(&"Darkness"));
     assert!(!poe2.contains(&"Exerted Attacks"));
     for game in [Game::Poe1, Game::Poe2] {
         assert!(visible_kinds(game)
             .all(|(_, kind)| kind.fields.iter().any(|field| field.supports(game))));
         assert!(labels(game).contains(&"Life"));
         assert!(labels(game).contains(&"Buff"));
+    }
+}
+
+#[test]
+fn darkness_condition_edits_and_persists_in_the_poe2_profile() {
+    let _slint = crate::tests::init_slint_test();
+    let path =
+        std::env::temp_dir().join(format!("auto-flask-darkness-editor-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&path);
+    let mut state = Editor::open(path.clone(), &path.join("missing.toml")).unwrap();
+    state.store.select_game(Game::Poe2).unwrap();
+    state.game = Game::Poe2;
+    state.reload_selected().unwrap();
+    let ui = AppWindow::new().unwrap();
+    state.update_ui(&ui);
+    let editor = Rc::new(RefCell::new(state));
+    crate::bind_profile_editor(&ui, &editor);
+    ui.set_page(4);
+    ui.show().unwrap();
+    ui.invoke_rule_command("new-rule".into());
+    ui.invoke_rule_edit("name".into(), "Darkness Check".into());
+    ui.invoke_rule_edit("skill".into(), "SandScourPlayer".into());
+    ui.invoke_rule_edit("key".into(), "Q".into());
+    let kind = ui
+        .get_rule_panel()
+        .kinds
+        .iter()
+        .position(|kind| kind == "Darkness")
+        .unwrap();
+    ui.invoke_rule_select("field".into(), kind as i32);
+    ui.invoke_rule_select("evaluator".into(), 3);
+    ui.invoke_rule_edit("value".into(), "20".into());
+    let draft = editor.borrow().snapshot(&ui).unwrap();
+    let condition = &draft.custom_rules.rules[0].branches[0].groups[0].conditions[0];
+    assert_eq!(condition.field, Field::Darkness);
+    assert_eq!(condition.evaluator, Evaluator::AtLeast);
+    assert_eq!(condition.value, 20);
+    ui.invoke_save_settings();
+    assert!(
+        ui.get_rule_error_message().is_empty(),
+        "{}",
+        ui.get_rule_error_message()
+    );
+    assert!(!editor.borrow().is_dirty(&ui));
+    let mut reloaded = Editor::open(path.clone(), &path.join("missing.toml")).unwrap();
+    reloaded.store.select_game(Game::Poe2).unwrap();
+    reloaded.game = Game::Poe2;
+    reloaded.reload_selected().unwrap();
+    assert_eq!(reloaded.saved_config.custom_rules, draft.custom_rules);
+    ui.hide().unwrap();
+    std::fs::remove_dir_all(path).unwrap();
+}
+
+#[test]
+fn hold_control_requires_detection_preserves_saved_choice_and_resets_on_action_changes() {
+    use i_slint_backend_testing::ElementHandle;
+    let _slint = crate::tests::init_slint_test();
+    let path =
+        std::env::temp_dir().join(format!("auto-flask-channel-editor-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&path);
+    let mut state = Editor::open(path.clone(), &path.join("missing.toml")).unwrap();
+    state.store.select_game(Game::Poe2).unwrap();
+    state.game = Game::Poe2;
+    state.reload_selected().unwrap();
+    let ui = AppWindow::new().unwrap();
+    state.update_ui(&ui);
+    let editor = Rc::new(RefCell::new(state));
+    crate::bind_profile_editor(&ui, &editor);
+    ui.set_page(4);
+    ui.invoke_rule_command("new-rule".into());
+    ui.invoke_rule_edit("name".into(), "Channel".into());
+    ui.invoke_rule_edit("skill".into(), "ChannelledBloodiedBladePlayer".into());
+    ui.invoke_rule_edit("key".into(), "Q".into());
+    assert!(!ui.get_rule_panel().hold);
+    assert!(ElementHandle::find_by_accessible_label(&ui, "Hold Skill")
+        .next()
+        .is_none());
+    ui.invoke_rule_select("hold".into(), 1);
+    assert!(!ui.get_rule_panel().hold);
+    let branch = editor.borrow().edit.config.custom_rules.rules[0].branches[0].clone();
+    show_result(
+        &ui,
+        Game::Poe2,
+        InspectionRequest::SkillBinding,
+        branch,
+        Ok(RuleInspection::SkillBinding {
+            binding: None,
+            channelled: Some(true),
+        }),
+        &[],
+    );
+    assert!(ElementHandle::find_by_accessible_label(&ui, "Hold Skill")
+        .next()
+        .is_some());
+    ui.invoke_rule_select("hold".into(), 1);
+    assert!(ui.get_rule_panel().hold);
+    ui.invoke_save_settings();
+    assert!(!ui.get_dirty_settings(), "{}", ui.get_displayed_error());
+    let mut loaded = Editor::open(path.clone(), &path.join("missing.toml")).unwrap();
+    loaded.store.select_game(Game::Poe2).unwrap();
+    loaded.game = Game::Poe2;
+    loaded.reload_selected().unwrap();
+    assert!(
+        loaded.edit.config.custom_rules.rules[0].branches[0]
+            .action
+            .hold
+    );
+    // Saved Hold remains visible without a live reader, so it can be disabled.
+    ui.set_rule_channelled(false);
+    render(&editor.borrow(), &ui);
+    assert!(ElementHandle::find_by_accessible_label(&ui, "Hold Skill")
+        .next()
+        .is_some());
+    ui.invoke_rule_select("hold".into(), 0);
+    assert!(!ui.get_rule_panel().hold);
+    ui.set_rule_channelled(true);
+    render(&editor.borrow(), &ui);
+    ui.invoke_rule_select("hold".into(), 1);
+    ui.invoke_rule_edit("skill".into(), "IntimidatePlayer".into());
+    assert!(!ui.get_rule_panel().hold);
+    assert!(!ui.get_rule_panel().channelled);
+    ui.invoke_rule_select("action-type".into(), 2);
+    assert!(!ui.get_rule_panel().hold);
+    assert!(ElementHandle::find_by_accessible_label(&ui, "Hold Skill")
+        .next()
+        .is_none());
+    std::fs::remove_dir_all(path).unwrap();
+}
+
+#[test]
+fn existing_saved_rule_switches_to_hold_with_only_real_toggle_and_save() {
+    use i_slint_backend_testing::ElementHandle;
+    use slint::platform::PointerEventButton;
+    let _slint = crate::tests::init_slint_test();
+    let path = std::env::temp_dir().join(format!("existing-hold-rule-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&path);
+    let legacy = path.join("missing.toml");
+    let (mut store, _) =
+        poe2_auto_flask::profiles::ProfileStore::open(path.clone(), &legacy).unwrap();
+    store.select_game(Game::Poe2).unwrap();
+    let profile = store.active_profile_id().to_owned();
+    let mut config = store.current().clone();
+    let mut rule = Rule::new(1);
+    rule.name = "Old Rule".into();
+    rule.enabled = true;
+    rule.branches[0].action.skill = "ChannelledBloodiedBladePlayer".into();
+    rule.branches[0].action.key = "1".into();
+    config.custom_rules.enabled = true;
+    config.custom_rules.rules = vec![rule];
+    store.save_profile(Game::Poe2, &profile, config).unwrap();
+    let raw =
+        std::fs::read_to_string(path.join("profiles").join(format!("{profile}.toml"))).unwrap();
+    assert!(!raw.contains("hold ="), "old profile has no Hold field");
+    let (mut backend, _) =
+        poe2_auto_flask::profiles::ProfileStore::open(path.clone(), &legacy).unwrap();
+    backend.select_game(Game::Poe2).unwrap();
+    let before = backend.current().clone();
+    let mut state = Editor::open(path.clone(), &legacy).unwrap();
+    state.store.select_game(Game::Poe2).unwrap();
+    state.game = Game::Poe2;
+    state.reload_selected().unwrap();
+    let ui = AppWindow::new().unwrap();
+    ui.window().set_size(slint::PhysicalSize::new(780, 900));
+    state.update_ui(&ui);
+    let editor = Rc::new(RefCell::new(state));
+    crate::bind_profile_editor(&ui, &editor);
+    ui.set_page(4);
+    ui.show().unwrap();
+    ui.invoke_rule_target("open".into(), 0);
+    let branch = editor.borrow().edit.config.custom_rules.rules[0].branches[0].clone();
+    show_result(
+        &ui,
+        Game::Poe2,
+        InspectionRequest::SkillBinding,
+        branch,
+        Ok(RuleInspection::SkillBinding {
+            binding: None,
+            channelled: Some(true),
+        }),
+        &[],
+    );
+    i_slint_backend_testing::mock_elapsed_time(std::time::Duration::from_millis(200));
+    ElementHandle::find_by_accessible_label(&ui, "Hold Skill")
+        .next()
+        .unwrap()
+        .mock_single_click(PointerEventButton::Left);
+    i_slint_backend_testing::mock_elapsed_time(std::time::Duration::from_millis(20));
+    assert!(
+        editor.borrow().edit.config.custom_rules.rules[0].branches[0]
+            .action
+            .hold,
+        "actual switch updates draft"
+    );
+    assert!(ui.get_dirty_settings(), "Hold alone marks profile dirty");
+    ui.invoke_save_settings();
+    assert!(!ui.get_dirty_settings(), "{}", ui.get_displayed_error());
+    assert!(
+        matches!(
+            backend.check_for_reload(),
+            poe2_auto_flask::config::ConfigReload::Reloaded
+        ),
+        "backend sees Hold-only change"
+    );
+    let mut expected = before;
+    expected.custom_rules.rules[0].branches[0].action.hold = true;
+    assert_eq!(
+        *backend.current(),
+        expected,
+        "only Hold changes and it reaches backend config"
+    );
+    ui.invoke_rule_command("back".into());
+    ui.invoke_rule_target("open".into(), 0);
+    assert!(
+        ui.get_rule_panel().hold,
+        "Hold survives reopening the existing rule"
+    );
+    ui.hide().unwrap();
+    std::fs::remove_dir_all(path).unwrap();
+}
+
+#[test]
+fn enemy_buff_editor_validates_saves_and_keeps_catalogs_separate_for_both_games() {
+    use i_slint_backend_testing::ElementHandle;
+    use slint::Model;
+    let _slint = crate::tests::init_slint_test();
+    for game in [Game::Poe1, Game::Poe2] {
+        let path = std::env::temp_dir().join(format!(
+            "auto-flask-enemy-buffs-{}-{game:?}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&path);
+        let legacy = path.join("missing.toml");
+        let mut state = Editor::open(path.clone(), &legacy).unwrap();
+        state.store.select_game(game).unwrap();
+        state.game = game;
+        state.reload_selected().unwrap();
+        let ui = AppWindow::new().unwrap();
+        ui.window().set_size(slint::PhysicalSize::new(780, 800));
+        state.update_ui(&ui);
+        let editor = Rc::new(RefCell::new(state));
+        crate::bind_profile_editor(&ui, &editor);
+        ui.set_page(4);
+        ui.show().unwrap();
+        i_slint_backend_testing::mock_elapsed_time(std::time::Duration::from_millis(200));
+        assert_eq!(
+            ElementHandle::find_by_accessible_label(&ui, "Skills")
+                .next()
+                .is_some(),
+            game == Game::Poe1
+        );
+        ui.invoke_rule_command("new-rule".into());
+        ui.invoke_rule_edit("name".into(), "Blind Check".into());
+        ui.invoke_rule_select("action-type".into(), 2);
+        ui.invoke_rule_edit("key".into(), "Q".into());
+        let index = ui
+            .get_rule_panel()
+            .kinds
+            .iter()
+            .position(|kind| kind == "Nearby Enemies")
+            .unwrap();
+        ui.invoke_rule_select("field".into(), index as i32);
+        i_slint_backend_testing::mock_elapsed_time(std::time::Duration::from_millis(20));
+        assert_eq!(ui.get_rule_panel().mode, 0);
+        assert_eq!(
+            ui.get_rule_panel()
+                .modes
+                .iter()
+                .map(|mode| mode.to_string())
+                .collect::<Vec<_>>(),
+            ["Count", "Buff"]
+        );
+        ui.invoke_rule_select("mode".into(), 1);
+        assert!(ui.get_rule_panel().enemy_buff_enabled);
+        assert!(
+            ui.get_rule_error_message().is_empty(),
+            "new empty buff filters wait for input"
+        );
+        ui.invoke_save_settings();
+        assert_eq!(ui.get_rule_error_field(), "enemy-buff");
+        assert!(!ui.get_rule_error_message().is_empty());
+        ui.invoke_rule_edit("enemy-buff".into(), "blinded".into());
+        assert!(
+            ui.get_rule_error_message().is_empty(),
+            "{}",
+            ui.get_rule_error_message()
+        );
+        ui.invoke_rule_select("enemy-buff-state".into(), 1);
+        ui.invoke_rule_select("rarity".into(), 2);
+        ui.invoke_rule_edit("radius".into(), "80".into());
+        let condition = editor.borrow().edit.config.custom_rules.rules[0].branches[0].groups[0]
+            .conditions[0]
+            .clone();
+        let label = condition_label(&ui, game, &condition);
+        assert!(
+            label.contains("Rare+") && label.contains("blinded · Absent"),
+            "{label}"
+        );
+        ui.invoke_save_settings();
+        assert!(!ui.get_dirty_settings(), "{}", ui.get_displayed_error());
+        let mut loaded = Editor::open(path.clone(), &legacy).unwrap();
+        loaded.store.select_game(game).unwrap();
+        loaded.game = game;
+        loaded.reload_selected().unwrap();
+        assert_eq!(
+            loaded.edit.config.custom_rules.rules[0].branches[0].groups[0].conditions[0],
+            condition
+        );
+        ui.invoke_rule_select("mode".into(), 0);
+        assert_eq!(ui.get_rule_panel().enemy_buff_id, "blinded");
+        assert!(!ui.get_rule_panel().enemy_buff_enabled);
+        ui.invoke_rule_select("mode".into(), 1);
+        assert!(ui.get_rule_panel().enemy_buff_enabled);
+        assert_eq!(ui.get_rule_panel().enemy_buff_id, "blinded");
+        assert_eq!(ui.get_rule_panel().enemy_buff_state, 1);
+        editor
+            .borrow()
+            .rule_preview
+            .remember(game, InspectionRequest::EnemyBuffs, vec!["blinded"]);
+        ui.invoke_rule_command("enemy-buffs".into());
+        assert!(ui
+            .get_rule_enemy_buffs()
+            .iter()
+            .any(|entry| entry.id == "blinded" && entry.seen));
+        assert!(!editor
+            .borrow()
+            .rule_preview
+            .remembered(game, InspectionRequest::Buffs)
+            .contains(&"blinded".into()));
+        ui.hide().unwrap();
+        std::fs::remove_dir_all(path).unwrap();
     }
 }

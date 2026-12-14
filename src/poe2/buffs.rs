@@ -347,17 +347,16 @@ pub(super) fn sample_flask_locks_with_catalog(
         let source = u32_at(&bytes, STATUS_SOURCE_ENTITY_ID - FAST_STATUS_START);
         let slot = i16_at(&bytes, STATUS_FLASK_SLOT - FAST_STATUS_START);
 
-        if source != probe.player_id
-            || !(0..FLASK_SLOT_COUNT as i16).contains(&slot)
-            || !total_time.is_finite()
-            || !time_left.is_finite()
-            || !(0.05..=60.0).contains(&total_time)
-            || time_left <= 0.0
-            || time_left > total_time + 0.25
-            || !valid_ptr(definition)
-        {
+        let Ok(slot) = flask_lock_slot(
+            probe.player_id,
+            source,
+            slot,
+            total_time,
+            time_left,
+            definition,
+        ) else {
             continue;
-        }
+        };
 
         let is_lock = match probe.definition_cache.get(&definition) {
             Some(&cached) => cached,
@@ -369,7 +368,7 @@ pub(super) fn sample_flask_locks_with_catalog(
         };
 
         if is_lock {
-            slots[slot as usize] = true;
+            slots[slot] = true;
             if slots.iter().all(|&locked| locked) {
                 break;
             }
@@ -392,6 +391,66 @@ pub(super) fn sample_flask_locks_with_catalog(
     }
 
     Ok(FlaskLocks { slots })
+}
+
+/// Shared eligibility for auto mode and read-only diagnostics. Diagnostics can
+/// explain a rejection without changing which records authorize automation.
+fn flask_lock_slot(
+    player: u32,
+    source: u32,
+    slot: i16,
+    total: f32,
+    left: f32,
+    definition: usize,
+) -> Result<usize, &'static str> {
+    if source != player {
+        return Err("source does not match player");
+    }
+    if !(0..FLASK_SLOT_COUNT as i16).contains(&slot) {
+        return Err("flask slot is outside 0/1");
+    }
+    if !total.is_finite() || !left.is_finite() {
+        return Err("timer is non-finite or unreadable");
+    }
+    if !(0.05..=60.0).contains(&total) {
+        return Err("duration is outside 0.05-60 seconds");
+    }
+    if left <= 0.0 {
+        return Err("remaining time is zero or negative");
+    }
+    if left > total + 0.25 {
+        return Err("remaining time exceeds duration");
+    }
+    if !valid_ptr(definition) {
+        return Err("buff definition is unavailable");
+    }
+    Ok(slot as usize)
+}
+
+impl StatusEffect {
+    pub(super) fn flask_lock_rejection(&self, player: u32) -> Option<&'static str> {
+        let Some(source) = self.source_entity_id else {
+            return Some("source is unreadable");
+        };
+        let Some(slot) = self.flask_slot else {
+            return Some("flask slot is unreadable");
+        };
+        if let Err(reason) = flask_lock_slot(
+            player,
+            source,
+            slot,
+            self.total_time.unwrap_or(f32::NAN),
+            self.time_left.unwrap_or(f32::NAN),
+            self.definition.unwrap_or(0),
+        ) {
+            return Some(reason);
+        }
+        let known = self.buff_type == Some(4)
+            || self.definition_name.as_deref().is_some_and(|name| {
+                KNOWN_FLASK_BUFFS.contains(&name) || name == "visual_display_buff"
+            });
+        (!known).then_some("definition is not classified as a flask effect")
+    }
 }
 
 fn classify_flask_lock_definition(process: &Process, definition: usize) -> io::Result<bool> {
@@ -658,3 +717,6 @@ mod command_tests {
         );
     }
 }
+
+#[cfg(test)]
+mod flask_tests;

@@ -1,4 +1,4 @@
-//! Validated read-only PoE2 memory reader and bounded offset fallback.
+//! PoE2 state discovery and validated, read-only resource pools.
 use std::collections::HashSet;
 use std::io;
 use std::sync::Arc;
@@ -7,7 +7,6 @@ use crate::game_state::{LiveVitals, VitalPool};
 use crate::process::{PeSection, Process};
 
 use super::memory::prioritized_offsets;
-use super::memory::resolve_component;
 use super::offsets::*;
 
 const MAX_METADATA_CHARS: usize = 256;
@@ -25,9 +24,6 @@ pub struct Probe {
     pub local_player_offset: usize,
     pub metadata: String,
     pub life_component: usize,
-    pub health_offset: usize,
-    pub mana_offset: Option<usize>,
-    pub energy_shield_offset: Option<usize>,
     pub health: VitalPool,
     pub mana: Option<VitalPool>,
     pub energy_shield: Option<VitalPool>,
@@ -118,55 +114,7 @@ pub fn sample_vitals(process: &Process, probe: &Probe) -> io::Result<LiveVitals>
         ));
     }
 
-    let health = read_vital(process, probe.life_component + probe.health_offset)
-        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "health pool is unreadable"))?;
-    if !health.looks_valid() {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            "health pool failed sanity validation",
-        ));
-    }
-
-    let mana = match probe.mana_offset {
-        Some(offset) => {
-            let pool = read_vital(process, probe.life_component + offset).ok_or_else(|| {
-                io::Error::new(io::ErrorKind::InvalidData, "mana pool is unreadable")
-            })?;
-            if !pool.looks_valid() {
-                return Err(io::Error::new(
-                    io::ErrorKind::InvalidData,
-                    "mana pool failed sanity validation",
-                ));
-            }
-            Some(pool)
-        }
-        None => None,
-    };
-
-    let energy_shield = match probe.energy_shield_offset {
-        Some(offset) => {
-            let pool = read_vital(process, probe.life_component + offset).ok_or_else(|| {
-                io::Error::new(
-                    io::ErrorKind::InvalidData,
-                    "energy-shield pool is unreadable",
-                )
-            })?;
-            if !pool.looks_valid_or_zero() {
-                return Err(io::Error::new(
-                    io::ErrorKind::InvalidData,
-                    "energy-shield pool failed sanity validation",
-                ));
-            }
-            Some(pool)
-        }
-        None => None,
-    };
-
-    Ok(LiveVitals {
-        health,
-        mana,
-        energy_shield,
-    })
+    read_life_vitals(process, probe.life_component)
 }
 
 fn probe_from_game_state_match(
@@ -294,11 +242,11 @@ fn try_player_chain(
         return None;
     }
 
-    let life_component = resolve_component(process, local_player, "Life")?;
-    let (health_offset, health) = resolve_vital_offset(process, life_component, LIFE_HEALTH, true)?;
-    let mana = resolve_vital_offset(process, life_component, LIFE_MANA, false);
-    let energy_shield =
-        resolve_vital_offset_allow_zero(process, life_component, LIFE_ENERGY_SHIELD);
+    let life_component = super::memory::component(process, local_player, "Life").ok()?;
+    let vitals = read_life_vitals(process, life_component).ok()?;
+    if vitals.health.current <= 0 {
+        return None;
+    }
 
     Some(Probe {
         text_section: text_section.clone(),
@@ -312,12 +260,9 @@ fn try_player_chain(
         local_player_offset,
         metadata,
         life_component,
-        health_offset,
-        mana_offset: mana.map(|(offset, _)| offset),
-        energy_shield_offset: energy_shield.map(|(offset, _)| offset),
-        health,
-        mana: mana.map(|(_, pool)| pool),
-        energy_shield: energy_shield.map(|(_, pool)| pool),
+        health: vitals.health,
+        mana: vitals.mana,
+        energy_shield: vitals.energy_shield,
         data: Arc::default(),
     })
 }
@@ -395,14 +340,8 @@ pub(crate) fn entity_id(process: &Process, entity: usize) -> io::Result<u32> {
 
 pub(crate) fn sample_ward(process: &Process, probe: &Probe) -> io::Result<VitalPool> {
     with_player(process, probe, || {
-        let vital = probe.life_component + LIFE_WARD;
-        let bytes = process.read_exact::<{ VITAL_RESERVED_FLAT + VITAL_READ_LEN }>(vital)?;
-        let owner = super::memory::u64_at(&bytes, VITAL_OWNER) as usize;
-        let pool = decode_vital(&bytes[VITAL_RESERVED_FLAT..]);
-        if owner != probe.life_component
-            || !pool.looks_valid_or_zero()
-            || !(0..=pool.total).contains(&pool.current)
-        {
+        let pool = read_vital(process, probe.life_component, LIFE_WARD, "Runic Ward")?;
+        if !(0..=pool.total).contains(&pool.current) {
             return Err(super::memory::invalid("PoE2 Runic Ward is unavailable"));
         }
         Ok(pool)
@@ -424,66 +363,47 @@ fn read_std_wstring(process: &Process, address: usize) -> Option<String> {
     process.read_utf16_len(string_address, len as usize).ok()
 }
 
-fn resolve_vital_offset(
-    process: &Process,
-    life_component: usize,
-    configured: usize,
-    require_positive_current: bool,
-) -> Option<(usize, VitalPool)> {
-    if let Some(pool) = read_vital(process, life_component + configured) {
-        if pool.looks_valid() && (!require_positive_current || pool.current > 0) {
-            return Some((configured, pool));
-        }
+fn read_life_vitals(process: &Process, life_component: usize) -> io::Result<LiveVitals> {
+    // Resource identity comes from its named structure field. A nearby block
+    // can contain valid-looking numbers from another resource, especially
+    // during a transition; never discover Mana by numeric plausibility.
+    let health = read_vital(process, life_component, LIFE_HEALTH, "Life")?;
+    if !health.looks_valid() {
+        return Err(super::memory::invalid("PoE2 Life pool is unavailable"));
     }
-
-    let offsets = prioritized_offsets(
-        configured,
-        configured.saturating_sub(0x20),
-        configured + 0x40,
-        4,
-    );
-    for offset in offsets {
-        if offset == configured {
-            continue;
-        }
-        let Some(pool) = read_vital(process, life_component + offset) else {
-            continue;
-        };
-        if pool.looks_valid() && (!require_positive_current || pool.current > 0) {
-            return Some((offset, pool));
-        }
-    }
-
-    None
+    let mana = read_vital(process, life_component, LIFE_MANA, "Mana")?;
+    let energy_shield = read_vital(process, life_component, LIFE_ENERGY_SHIELD, "Shield")?;
+    Ok(LiveVitals {
+        health,
+        mana: (mana.total > 0).then_some(mana),
+        energy_shield: Some(energy_shield),
+    })
 }
 
-fn resolve_vital_offset_allow_zero(
+fn read_vital(
     process: &Process,
     life_component: usize,
-    configured: usize,
-) -> Option<(usize, VitalPool)> {
-    let offsets = prioritized_offsets(
-        configured,
-        configured.saturating_sub(0x20),
-        configured + 0x40,
-        4,
-    );
-    for offset in offsets {
-        let Some(pool) = read_vital(process, life_component + offset) else {
-            continue;
-        };
-        if pool.looks_valid_or_zero() {
-            return Some((offset, pool));
-        }
+    offset: usize,
+    label: &str,
+) -> io::Result<VitalPool> {
+    // Include the owning Life pointer in the same compact read as the values.
+    let bytes = process.read_exact::<{ VITAL_RESERVED_FLAT + VITAL_READ_LEN - VITAL_OWNER }>(
+        life_component + offset + VITAL_OWNER,
+    )?;
+    let owner = super::memory::u64_at(&bytes, 0) as usize;
+    if owner != life_component {
+        return Err(io::Error::new(
+            io::ErrorKind::Interrupted,
+            format!("PoE2 {label} resource owner changed"),
+        ));
     }
-    None
-}
-
-fn read_vital(process: &Process, address: usize) -> Option<VitalPool> {
-    let bytes = process
-        .read_bytes(address + VITAL_RESERVED_FLAT, VITAL_READ_LEN)
-        .ok()?;
-    Some(decode_vital(&bytes))
+    let pool = decode_vital(&bytes[VITAL_RESERVED_FLAT - VITAL_OWNER..]);
+    if !pool.looks_valid_or_zero() {
+        return Err(super::memory::invalid(format!(
+            "PoE2 {label} pool failed sanity validation"
+        )));
+    }
+    Ok(pool)
 }
 
 fn decode_vital(bytes: &[u8]) -> VitalPool {
@@ -515,36 +435,4 @@ fn add_signed(base: usize, displacement: i64) -> io::Result<usize> {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::{prioritized_offsets, VitalPool};
-
-    #[test]
-    fn offsets_start_at_center_and_expand_outward() {
-        assert_eq!(
-            prioritized_offsets(0x20, 0x10, 0x30, 8),
-            vec![0x20, 0x18, 0x28, 0x10, 0x30]
-        );
-    }
-
-    #[test]
-    fn usable_max_applies_percent_and_flat_reservation() {
-        let pool = VitalPool {
-            current: 700,
-            total: 1_000,
-            reserved_flat: 50,
-            reserved_fraction: 2_023,
-        };
-        assert_eq!(pool.usable_max(), 747);
-    }
-
-    #[test]
-    fn reservation_rounds_up() {
-        let pool = VitalPool {
-            current: 99,
-            total: 101,
-            reserved_flat: 0,
-            reserved_fraction: 100,
-        };
-        assert_eq!(pool.usable_max(), 99);
-    }
-}
+mod tests;
