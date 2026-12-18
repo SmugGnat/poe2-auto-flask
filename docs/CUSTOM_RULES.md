@@ -1,329 +1,182 @@
-# Custom Rules
+# Custom rules
 
-Use **Rules** to add skill, flask and input automation to the selected profile. Each new rule
-starts disabled. Turn on the rule and **Custom Rules**, then use **Save**.
-The game still needs the configured automation shortcut (default F11).
+## Build and test a rule
 
-## Build and Test a Rule
+1. In **Rules**, click **+** or the pencil. Give the rule a name. Back keeps
+   your draft. The three-dot menu renames, duplicates or deletes a rule.
+   New rules and copies start disabled.
+2. Under **When**, combine conditions with **All** or **Any**. Choose that
+   separately for groups. For example, require both **Life ≥ 80%** and
+   **Nearby Enemies ≥ 3 · Rare+ · Within 60** in one All group.
+3. Set the action under **Then**. Use another rule for a separate action.
+   Older rules with multiple When/Then blocks use the first eligible block.
+4. Use **Dry Run** to validate the draft and inspect current readings without
+   sending input. Correct highlighted fields. **Copy Report** includes reader
+   details. See [interpreting results](DEBUGGING.md).
+5. Enable the rule and **Custom Rules**, then **Save**. A green **Enabled**
+   badge means both switches are on. Enable automation separately with the
+   shortcut (default F11) while the game has focus.
 
-1. Click **+** in the **Custom Rules** bar or use the pencil beside a rule
-   to open **Edit Rule**. The back arrow returns to the list with your draft intact.
-   The three-dot menu in the list can rename, duplicate or delete a rule.
-   Duplicates start disabled.
-2. In **When**, choose a condition and its evaluator. For example, group
-   **Life ≥ 80%** and **Nearby Enemies ≥ 3**, with a range of 60 and rarity
-   **Rare+**, under **All Conditions**. Add other groups when you need
-   separate sets of checks. **All Groups** requires every group to match.
-   **Any Group** requires one matching group.
-3. In **Then**, choose **Cast Skill**, **Use Flask** or **Input**. To cast a skill, search by
-   name or ID, or type an internal ID and press Enter. **Active** marks effects
-   present in the latest live reading and skills available to the character,
-   including skills on cooldown. **Seen** marks session history and **Known**
-   marks IDs supplied by the app. In PoE2, current hotbar skills appear first
-   with a distinct **Hotbar** badge. These badges describe availability, not
-   readiness or whether a skill can be cast manually. In PoE2,
-   selecting a skill fills the keybind when the live hotbar and the current
-   keyboard or WASD bindings identify a supported key. You can also record your
-   binding manually. Set **Minimum Interval** in milliseconds.
-   To bind Right Click or Middle Click, click the keybind field first and
-   then press the desired mouse button.
-   **Use Flask** targets a belt slot and uses its current in-game binding.
-   PoE2 offers the Life and Mana slots. Custom flask actions share the
-   charge checks, active-effect checks and one-second per-slot guard used
-   by the Life and Mana presets. Each custom rule uses its own conditions
-   and can run with its flask preset turned off.
-   **Input** taps a recorded keyboard key, modifier chord or mouse button. It
-   uses your rule conditions and the normal automation safety checks, without
-   checking a skill’s readiness or a flask’s charges/effect. It does not hold
-   inputs or run sequences. Keys/buttons already held by you are left alone.
-   Check the flask in that slot if you change your equipment. The minimum
-   interval defaults to 1,000 ms. All PoE2 action types accept values as low as
-   300 ms, and PoE1 actions start at 1,000 ms. The maximum is 300,000 ms.
-   A sent key does not confirm a completed cast; game animations can interrupt it.
-   **Movement** defaults to **Any**, which allows the action regardless of
-   movement. **Running** requires a continuous run for the entered time in
-   milliseconds. PoE2 also counts sustained sprinting as running. Use `0`
-   to act as soon as running is detected. In PoE2, **Idle** accepts a
-   standing-still animation or a normal sprint stop. Dodge rolls, sprint
-   collisions, casts and attacks block it. In PoE1, **Idle** uses the
-   existing Not Running check and passes when the recognized run animation
-   is absent. Both use the existing `not_moving` profile value.
-4. Use **Dry Run** to validate the draft. A connected game also provides the
-   readings for each condition and the action's readiness. The results window
-   marks conditions as Pass, Fail or Unavailable. **Copy Report** copies the
-   results and relevant reader details. Dry Run works while the UI is focused
-   and sends no keys.
-   For a movement requirement, Dry Run shows the current animation state.
-   Continuous run time is tracked during automation.
-5. Turn on the rule and **Custom Rules**, then save the profile.
+## Actions and intervals
 
-Give each rule a name before saving. Save and Dry Run check unfinished
-condition inputs. The error banner stays below the header as you scroll
-and clears when you fix the highlighted field. A live Dry Run highlights
-**Cast Skill** when the character reader reports that the skill ID is missing.
+- **Cast Skill** checks the chosen skill’s readiness even if the conditions
+  check a different skill. Select a skill, then verify or record its key.
+  For Right or Middle Click, click the binding field first. PoE2 can fill
+  the key from the hotbar and keyboard/WASD bindings. Reselect the skill if
+  you change the binding or move it. A sent key can still be interrupted.
+- **Use Flask** uses the current binding for a belt slot, even with that
+  preset off. Check the flask after changing equipment. The action checks
+  charges, active effects and the one-second slot guard. PoE2 offers Life
+  and Mana slots.
+- **Input** taps a key, chord or mouse button once. It skips skill and flask
+  checks but retains global safety checks. It leaves physically held inputs
+  alone. Sequences and holds are unavailable for this action.
 
-New rules have one When/Then block. Add another rule for a separate action
-with its own conditions. Previously saved rules with multiple blocks can
-still edit each block and keep their first-eligible-block execution order.
+**Minimum Interval** defaults to 1,000 ms. All actions accept up to 300,000 ms.
+The minimum is 300 ms in PoE2 and 1,000 ms in PoE1.
 
-Built-in flask and skill actions take priority. Custom flask actions use the
-same slot guard and charge checks. A slot with an active effect or insufficient
-charges cannot be used by a rule. Disabled rules and presets
-keep their keybinds and leave those keys available for enabled actions.
-With Custom Rules off, its rules leave their keys available as well.
-If enabling an action creates a conflict, change that action's keybind
-before saving. Validation also checks the automation shortcut and available
-game flask bindings. The backend checks current flask bindings before input.
+Built-in actions have priority. Disabled rules and presets retain their
+bindings without reserving them. Turning off Custom Rules frees all rule keys.
+Resolve conflicts when enabling actions, including the automation shortcut
+and current game flask bindings.
 
-The list's **Enabled** badge is green only when the individual rule and
-Custom Rules are both on. This describes saved/draft configuration, not whether
-automation is currently armed or the rule's conditions match.
+## Movement
 
-## Hold a Channelling Skill
+- **Any** is the default and allows every movement state.
+- **Running** requires continuous running for the entered milliseconds,
+  including sprinting in PoE2. Set 0 to act immediately.
+- **Idle** in PoE1 checks that the run animation is absent. In PoE2 it accepts
+  standing still or a normal sprint stop. Rolls, sprint collisions, attacks
+  and casts block it when starting an action.
 
-For a detected channelling skill, **Cast Skill** offers **Hold**, off by default.
-Turn it on to hold the configured key while the rule's conditions match.
-Leaving it off keeps the normal tap. Input and flask actions remain taps.
-For example, use **Buff → Stacks < 20** to release a channel at 20 stacks.
-The reader recognizes direct channels and PoE2 skills that enter a readied
-stance, including Bloodied Blade and Sand Scour.
+Dry Run shows the current animation. Automation tracks elapsed run time.
 
-Readiness is checked before starting. A readiness condition for the same skill
-also acts as a start check, so the channel does not cancel itself when casting
-makes that skill unavailable. Other skill checks and ongoing conditions keep updating. Movement also keeps
-updating: during a PoE2 hold, player position distinguishes a stationary cast
-from a moving cast. **Idle** allows stationary channeling and releases on
-movement; **Running** allows moving channeling after its initial duration check. Single Pressed/Released events can start a channel; their event stays
-latched for that attempt. Down, Held and recent-press windows keep updating.
+## Hold a channelling skill
 
-Only one automated channel can run at a time. All other rule, preset skill and
-flask actions wait until it ends. **Minimum Interval** runs from release before
-the rule can start another attempt. A channel releases after **30 seconds** at
-most, including when its conditions remain true.
+**Cast Skill → Hold** appears for detected channels, including supported
+PoE2 readied stances. It defaults off. A saved Hold stays editable offline.
+If detection fails, the app will never substitute a tap.
 
-Focus loss, physical Ctrl, chat, death, grace periods, disallowed areas, stale
-or unavailable required readings, profile/configuration changes and shutdown
-release the hold. PoE2 weapon-set, hotbar and binding changes also cancel it.
-Mouse channels require the pointer to stay over the game. The app preserves
-keys/modifiers held by you; its own Ctrl output does not trigger the Ctrl pause.
-A separate watchdog releases input if validation updates stop for 500 ms.
-These checks continue while the settings UI is hidden.
+Use **Buff → Stacks < 20** to release at 20 stacks. The cast and same-skill
+readiness conditions gate the start. Once channeling, the rule keeps checking
+other conditions. A single Pressed or Released event stays valid for that
+attempt. Down, Held and recent-press windows keep updating. In PoE2, position
+during the channel lets Idle continue stationary casts and Running continue
+moving casts.
 
-Dry Run reports whether Hold is supported and never presses or holds a key.
-A saved Hold remains editable without a connected game, but automation will
-not substitute a tap if channel detection is unavailable.
+All other automated actions, including flasks, wait during a hold. The
+**Minimum Interval** starts on release. Maximum hold time is 30 seconds.
+A watchdog releases input if validation stops for 500 ms.
 
-## Conditions
+A hold ends on failed conditions, focus loss, physical Ctrl, chat, death,
+grace, disallowed areas, stale or missing required data, configuration changes
+or shutdown. PoE2 weapon-set, hotbar and binding changes also cancel it.
+Mouse channels require the pointer over the game. Safety checks continue
+while hidden.
 
-| Condition | Evaluation |
+## Input conditions
+
+Record a key, modifier, chord or mouse button (Left, Right, Middle, Mouse 4
+or 5). The recording click is ignored. Numpad digits are distinct. Escape
+cancels recording, so select Esc from the list. Map vendor-specific buttons
+to standard inputs first. Conditions do not reserve output keys.
+
+| Mode | Match |
 | --- | --- |
-| Input | Keyboard key, modifier chord or mouse button. Choose Down, Up, Held, Pressed or Released. Available in both games; details below. |
-| Life, Mana, Shield | Current points or percent of the usable maximum. In either game, a verified absent Shield pool gives zero points and an unavailable percentage. |
-| Runic Ward | Current PoE2 Ward in points or percent of maximum. A verified zero maximum gives zero points and an unavailable percentage. |
-| Buff | Presence, finite remaining duration, or stacks. Choose a buff ID or type your own. Stacks use the highest count for buffs with a shared counter. PoE2 adds records when the buff's game data indicates independently stacking effects, such as Purple Flames of Chayula and Rip's Blood Remnants. Optionally filter by **Source Skill** when sources are available. Older instance-count checks still count separate effect entries. |
-| Rage | Current PoE2 Rage in points. |
-| Darkness | Current PoE2 Darkness in points. Dry Run also shows the character's current maximum. |
-| Nearby Enemies | Count of attackable enemies. Choose a radius from 1–150 grid units and minimum rarity from Normal+ to Unique. Use **Count** for a normal count, or **Buff** to choose an enemy buff/debuff ID and Present or Absent. Only enemies matching all three filters are counted. |
-| Nearby Corpses | Count of targetable corpse candidates within 1–150 grid units. |
-| Skill | Presence checks whether the character has the skill. **Cooldown Uses** in PoE2 and **Uses Remaining** in PoE1 read the available cooldown uses. PoE2 lists shared weapon-set skills once and reads their current set’s count. PoE2 **Cooldown Uses** lists skills with multiple player cooldown uses. For commands, **Readiness** and **Cast Skill** check the linked entity’s cooldown and the game’s unusable status for the assigned hotbar slot. PoE2 **Combo** compares the selected skill’s current points. **Ammo** compares its magazine count, including zero when empty. **Glory** compares the selected skill’s current whole Glory points. |
-| Area | Compare the named area or internal ID, or choose Combat Area, Hideout or Town. |
-| Owned Entity | Count owned deployments or check whether any has a named buff. Choose a **Source Skill** to scope the condition, or leave **Any Owned Entity** selected to check all living, awake deployments. Count offers an optional **Distance** filter with a comparison and a distance from 0–150 grid units. For Bone Offering, choose Buff and enter `offering_defensive`. |
-| Exerted Attacks | PoE1 only. Check how many attacks remain for a selected warcry. An exertion record with an unresolved source makes the condition unavailable. |
+| Down / Up | Currently held / released |
+| Held | Held continuously for the entered duration, default 500 ms |
+| Pressed | One new press for blank or 0 ms, otherwise any press within the window |
+| Released | One new release |
 
-### Input Conditions
+Single events get one opportunity. A blocked action discards the event.
+Other modes can repeat at the action interval. Quick taps between 100 ms
+checks are captured. Keyboard repeat and automated output do not count.
 
-Click the input field to record a key or mouse button, or use its adjacent
-list. The click that starts recording is ignored. Conditions accept keyboard
-keys, standalone modifiers, modifier chords, and Left/Right/Middle/Mouse 4/Mouse 5.
-Numpad digits remain distinct from the number row. Escape cancels recording;
-choose Esc from the list to use it as a condition. Vendor-specific mouse buttons
-need a standard keyboard or mouse-button mapping.
+Only foreground gameplay counts. Changing focus or profiles, or losing valid
+game state, clears events. Physical Ctrl pauses automation until 300 ms after
+release. A Ctrl hold cannot trigger during that pause. A long enough Pressed
+window can still match afterward.
 
-- **Down** matches while held; **Up** matches while released.
-- **Held** requires a continuous hold for the entered milliseconds, default 500.
-- **Pressed**, with an empty duration or `0`, matches a new press once.
-  Set a positive duration to match a press within that many milliseconds.
-- **Released** matches a new release once.
+With the editor focused, Dry Run reports unavailable input, even for Up.
+A timestamped previous sample is diagnostic only. Draft capture continues
+when the game covers the editor and stops on leaving it, minimizing or hiding.
+Saved active rules keep their own capture.
 
-Down, Up, Held and a positive Pressed window can allow repeated actions,
-limited by **Minimum Interval**. Zero-duration Pressed and Released give the
-rule one opportunity per event. If another condition, readiness or interval
-blocks that opportunity, it is discarded. Events do not queue actions, and
-keyboard repeat is not a new press. Detection retains quick taps between the
-existing 100 ms automation checks; actions still run through that loop.
+## Comparisons, resources and area
 
-Only input in the selected game's foreground context counts. The application's
-own automated outputs are excluded. Focus changes, profile changes and invalid
-gameplay states clear pending events. Unavailable input does not count as Up.
-Input conditions do not reserve output keybinds; Input actions do participate
-in enabled-action and automation-shortcut conflict checks.
+Use `=`, `≠`, `>`, `≥`, `<` or `≤`. Comparisons precede display rounding.
+Missing data cannot satisfy absence or inequality. Another confirmed condition
+can still satisfy Any.
 
-**Ctrl still pauses automation until 300 ms after release.** A condition
-requiring Ctrl to stay held cannot fire during that hold. A positive Pressed
-window can match after the pause if enough time remains.
+- Life, Mana and Shield accept points or percent of usable maximum. A verified
+  zero pool gives 0 points and unavailable percent.
+- PoE2 adds Runic Ward (points or percent), Rage and Darkness (points).
+  See [resource limits](POE2_SUPPORT.md#resources-and-recovery). For PoE1
+  Rage use **Buff → Stacks**.
+- Area accepts a name, internal ID, Combat Area, Hideout or Town.
 
-Dry Run never sends input. While the app is focused, Input conditions report
-Unavailable and Reader Details can show a dated last gameplay sample. That
-sample is diagnostic only and cannot authorize automation. Capturing a draft's
-inputs continues while the open editor is covered by the game; minimizing,
-closing to tray or leaving the editor stops that preview capture. Enabled
-saved rules retain the backend capture they need while the UI is hidden.
+## Skills and counters
 
-Numeric checks use `=`, `≠`, `>`, `≥`, `<` and `≤`. Percentages are compared
-before display rounding. Missing observations are unavailable, including
-absence and inequality checks. An **Any** group can still match through
-another confirmed observation.
+**Present** checks whether the character has the skill. **Ready** checks
+usability. PoE2 can require a current hotbar assignment. **Uses Remaining**
+(PoE1) and **Cooldown Uses** (PoE2) show skills with multiple cooldown uses,
+including when all are recovering.
 
-Time Left uses the longest matching finite remaining duration. It does not
-necessarily describe the next expiring stack. Legitimate PoE2 resource Overflow
-can exceed the ordinary maximum; the app preserves that reading.
+PoE2 also offers **Combo**, **Ammo**, **Glory** and **Monster Power** under
+Skill. Pickers filter eligible character skills. For example, **Ammo →
+Crossbow Shot = 0** can trigger a reload. **Monster Power → Infernal Cry ≥ 20**
+compares a fractional estimate against a whole threshold. Dry Run shows
+radius and contributors. See [counter limits](POE2_SUPPORT.md#readiness-and-counters).
 
-The picker only offers conditions supported by the selected game. Runic Ward,
-Rage and Darkness are PoE2 entries; PoE1 Rage uses **Buff → Stacks**. Exerted Attacks
-is a PoE1 entry; PoE2 empowerments use **Buff → Stacks** as described below.
+## Buffs and stacks
 
-The enemy **Buff** picker shows effects read from enemies in the selected range
-and rarity, and remembers captured IDs for the session. You can also type an ID.
-For example, **Nearby Enemies ≥ 1 · Rare+ · Within 60 · blinded · Absent**
-requires at least one eligible Rare or Unique enemy without Blind. It does not
-pass when no matching enemy is nearby. An unreadable buff list is unavailable,
-never assumed empty. Ailment buildup is not necessarily a named buff; use an
-observed effect ID rather than assuming every on-screen status is exposed here.
+Choose Present, Absent, Stacks or Time Left. **Source Skill** filters by
+the skill applying the effect. A successful read with no match gives zero
+stacks. **Time Left** uses the longest finite duration. The next stack might
+expire sooner. Older instance-count rules count separate records.
 
-For Herald of Agony's Virulence, choose **Buff → Stacks** and
-`herald_of_agony_stack`. To refresh a warcry once its exertions are spent,
-choose **Exerted Attacks**, select that warcry and compare with `= 0` in PoE1.
-In PoE2, use **Buff → Stacks** with `display_num_empowered_attacks` and select
-the warcry as **Source Skill**.
-A successful read with no matching buff or exertion reports zero. Dry Run
-also shows recorded stack counts, resolved source skills and source IDs for
-comparison with the game.
+| Example | Condition |
+| --- | --- |
+| Virulence | Stacks of `herald_of_agony_stack` |
+| PoE1 Fortification | Stacks of `fortification` (also accepts `fortify`) |
+| PoE1 warcry refresh | **Exerted Attacks** for the warcry `= 0`. Unresolved sources give N/A. |
+| PoE2 empowerment | Stacks of `display_num_empowered_attacks` with the warcry as Source Skill |
+| PoE1 cleanse | Any of `bleeding` Present or `corrupted_blood` Stacks ≥ 5, then Use Flask |
 
-The stack picker offers known stack buffs and live buffs with a displayed
-count or multiple recorded stacks. The uses picker shows skills whose live
-cooldown records can store multiple uses, even while all uses are recovering.
-The Exerted Attacks picker shows detected warcries and offers known warcries
-when live data is unavailable. You can also type an internal ID in these pickers.
+Check the flask’s actual removal modifiers. The PoE1 picker also includes
+Poison, Ignite, Chill, Freeze and Shock.
 
-PoE2 **Combo**, **Ammo** and **Glory** pickers show eligible skills on the current
-character. You can still type an internal ID to prepare a rule for another
-skill. Ammo entries use the firing skill's name, such as Crossbow Shot or
-Armour Piercing Rounds. Each ammo type keeps its own count. For example,
-**Skill → Ammo → Crossbow Shot = 0** can trigger a reload action.
+## Nearby enemies and corpses
 
-PoE2 **Monster Power** predicts the selected warcry's Power using its effective
-skill range, nearby monster contributions and resolved Power modifiers. The
-picker lists character skills marked by the game as counting enemy Power;
-manual IDs remain available. For example, **Skill → Monster Power → Infernal
-Cry ≥ 20** can control when to cast it. Comparisons use whole-number thresholds;
-observed Power can be fractional. Dry Run includes the effective radius and
-number of contributing enemies. The cast action still checks readiness.
+Choose 1–150 grid units and a minimum enemy rarity. **Count** ignores any
+saved buff selection. **Buff** filters each eligible enemy by effect.
+**Nearby Enemies ≥ 1 · Rare+ · Within 60 · blinded · Absent** requires a
+Rare or Unique enemy without Blind. An empty area fails. Unreadable effects
+give N/A. Buildup may lack a named effect.
 
-The first implementation supports ordinary living enemies, Power modifiers,
-minimum Power and infinite Power. Variants counting allies, corpses or only
-heavily stunned enemies report **N/A** with an explanation until validated.
-Reads run only for requested conditions and are refreshed before dispatch.
+**Nearby Corpses** counts targetable candidates in range. The game may
+still reject a corpse.
 
-PoE2 command readiness follows the summoned entity's cooldown. It also respects
-blocking minion effects declared by the game's command metadata, such as a
-Reaver already being enraged. Both the Skill readiness condition and Cast Skill
-use these checks; no eligible command target means no key is sent.
-Commands that require another allied minion also check for a living eligible
-deployment other than the commanded minion. As in the game, this readiness
-check does not guarantee that the target meets a cast's flat Life threshold.
+## Owned entities
 
-Glory is separate from buff stacks. **Readiness** already checks whether a
-hotbar skill can be used, including its Glory requirement. Choose **Glory**
-when another condition needs the amount itself. Dry Run also reports the
-skill's required Glory. The Glory reader runs only when a rule or an editor
-inspection requests it.
+Use **Any Owned Entity** or select a summoning **Source Skill**, even before
+summoning. Raise Spectre counts all species from that skill together.
+An unresolved source gives N/A.
 
-Pickers keep names observed in the current app session, grouped by game.
-**Seen** marks a previously captured entry. Player buffs can also be captured
-by existing automation reads while you play. PoE2 can also capture buffs
-while automation is disabled if the app window is open, even when the game
-covers it. Minimize or close to tray to suspend that capture. Rule
-conditions and **Dry Run** always read current game state.
+- **Count < 3** with **Distance ≤ 75** counts matching living, awake summons
+  within 75 grid units. Distant totems allow replacements. Distance accepts
+  0–150 and applies before counting. Missing required positions give N/A.
+  Switching Distance off remembers its settings and counts at any distance.
+- **Buff** tests whether any scoped summon has the effect, such as
+  `offering_defensive`. A separate buff source filters who applied it.
 
-Fortification (`fortification`) uses an aggregate player stat. When the game
-reports the effect but a usable total is unavailable, Dry Run shows the
-condition as unavailable. Existing **Stacks** conditions configured with
-`fortify` still check Fortification. Power, Frenzy and Endurance Charges use
-the player stats referenced by their buff definitions when available.
+## Picker badges and names
 
-Common removable PoE1 ailments are available in the **Buff** picker, including
-Bleeding, Corrupted Blood, Poison, Ignite, Chill, Freeze and Shock. For example,
-an **Any Conditions** group can check `bleeding` Present or
-`corrupted_blood` Stacks ≥ 5, then use the slot holding your cleanse flask.
-The flask action uses the selected slot. The flask's own modifier determines
-which ailments it can remove. Use Dry Run to check a stack reading against
-the game display.
+Search by name or ID, or type an ID and press Enter. PoE2 lists **Hotbar**
+first. **Active** means currently observed, including skills on cooldown.
+**Seen** means observed earlier this session in that game. **Known** marks
+bundled entries. Some listed skills are triggered or internal.
 
-The Source Skill picker reads the current PoE1 character's skills on demand,
-including summoning skills with zero active deployments. For example, select
-**Raise Spectre** and **Count < 3** to count all deployments from that skill.
-Different Spectre species from the same skill count together. The filtered
-count uses the player's deployment list. A filtered buff check needs access
-to those entities' buff data. If the game data cannot link the selected skill
-to a source, the condition is unavailable. Dry Run shows the resolved source
-and the observed counts by deployment type and source for comparison with the
-game's counters. For an owned-entity buff condition, Reader Details also shows
-how many living, awake entities in the selected scope have the effect.
-
-The same summoning-skill scope is available for PoE2 totems and minions.
-**Source Skill** on Owned Entity selects which summons to inspect. **Source
-Skill** on a buff selects the skill that applied that effect. These are separate
-filters: a summon can receive a buff from another skill.
-
-For totem upkeep, choose **Owned Entity → Count < 3**, select the summoning
-skill, and enable **Distance ≤ 75**. This counts only matching living, awake
-summons within 75 grid units, so distant summons do not prevent replacements.
-The distance comparison applies to each entity before counting. Turning
-Distance off restores the unrestricted count and remembers the comparison
-and distance for later. Unreadable positions make the condition unavailable.
-
-## Skill Names and Colors
-
-The rule editor uses a bundled lookup of skill IDs, English display names
-and attribute colors. The lookup uses the Path of Building gem exports
-linked in `app-ui/data/poe1-skill-names.tsv` and
-`app-ui/data/poe2-skill-names.tsv`. To refresh a table, run
-`python3 scripts/update-skill-catalog.py Gems.lua --source SOURCE_URL` and
-save the output to the matching game's table.
-PoE2 uses the granted skill ID when the live reader can identify it. Saved
-rules that use older action IDs still match. IDs outside the lookup display
-with readable casing and a neutral color.
-
-## Game Support
-
-Both games share the editor, profile format and evaluator. PoE1 uses the
-existing dispatcher and checks live player identity, area, health, chat,
-focus, Ctrl, grace period and action readiness. Nearby and owned-entity
-readers run on demand. PoE2 Dry Run can read vitals, area, Rage, Darkness, charge
-and buff stacks, nearby enemies and corpse candidates, living owned
-deployments, cooldown uses, and run animation. Owned-entity conditions query
-all living, awake deployments in PoE2, or only deployments from the selected
-**Source Skill**. The selector includes equipped totem and minion summoning
-skills even before they have summoned anything. To maintain a totem, choose
-**Owned Entity → Count**, select its **Source Skill**, compare with **= 0**,
-and cast that skill in **Then**. Unavailable source reads block the condition.
-Its skill Dry Run shows the visible
-keyboard and mouse bar under **Reader Details** when the game exposes it.
-The bundled skill catalog also lets you edit a PoE2 rule while disconnected.
-PoE2 custom skill actions use the shared dispatcher and confirm the saved key
-still targets the skill on the current hotbar before pressing it. If you move
-the skill or change its key in game, select it again to update the rule.
-PoE2 readiness checks the game’s hotbar state for requirements such as Combo,
-Ward and Power Charges. Explicit Combo and Ward conditions remain available
-for custom thresholds. A readiness condition for another skill does not replace
-the cast action's own readiness check. Skills without a current hotbar assignment
-can have unavailable readiness even when they appear in a catalog.
-
-PoE2 supports three weapon sets where the character has unlocked them. Shared
-skills select the current set's variant; cross-set skills bound on the current
-bar remain eligible. Unknown active-set state and ambiguous unrelated grants
-remain unavailable. See [PoE2 support](POE2_SUPPORT.md) for the current contract
-and known limitations.
-The PoE2 input checks also require closed chat and a verified absence of grace
-period. PoE2 Dry Run reports the selected flask's binding, charges, and
-active-effect status.
+PoE2 can capture buffs with automation off while the window is open, even
+behind the game. Minimizing or hiding suspends that preview. Automation can
+also collect names during play. Conditions and Dry Run use fresh readings.

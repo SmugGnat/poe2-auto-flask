@@ -5,16 +5,12 @@ README for the [user-facing build instructions](../README.md#build-from-source).
 
 ## Toolchains and targets
 
-All three crates use Rust 1.100.0 from rust-toolchain.toml, declare the same
-minimum compiler and retain independent lockfiles. Slint and slint-build are
-both pinned to 1.19.0. Keep manifests, lockfiles and CI aligned.
+Rust 1.100.0 applies to all crates via `rust-toolchain.toml`. Pin Slint
+and slint-build together (1.19.0). Keep manifests, three independent lockfiles
+and CI aligned. Avoid unrelated dependency or renderer changes.
 
-The backend and UI target x86_64-pc-windows-msvc; the launcher targets native
-Linux. The production EXE comes from app-ui, not the root console binary.
-Native Linux backend checks do not compile the Windows implementation.
-
-Do not update dependencies, regenerate lockfiles or change renderer features
-incidentally.
+Backend and UI require `x86_64-pc-windows-msvc`. Native Linux checks cover
+the launcher and omit Windows implementations. Ship the `app-ui` executable.
 
 ## Formatting
 
@@ -33,14 +29,9 @@ Requires Windows x64 and Visual Studio C++ build tools.
     cargo test --locked --target x86_64-pc-windows-msvc
     cargo test --locked --manifest-path app-ui/Cargo.toml --target x86_64-pc-windows-msvc
 
-The backend covers decisions, configuration, structural fixtures, input,
-holds and dispatch. UI tests exercise actual Slint controls, callbacks,
-drafts, validation, persistence, menus and lifecycle.
-
-Input-hook tests need a Windows desktop/input environment. Diagnose setup
-failures separately from assertions. Listener startup retains configuration
-requests under contention while callbacks remain nonblocking; do not restore
-the behavior of dropping setup requests or skip the test to hide a startup failure.
+Input hook tests need a Windows desktop. Distinguish setup failures from
+assertions. Preserve listener configuration requests under contention and
+keep callbacks nonblocking.
 
 ## Linux checks
 
@@ -53,57 +44,41 @@ not replace Windows backend/UI tests.
 
 ## Cross-compilation and Proton tests
 
-On Linux with cargo-xwin and a cached Windows SDK:
+Use cargo-xwin with a cached Windows SDK on Linux.
 
     cargo xwin test --locked --target x86_64-pc-windows-msvc --no-run
     cargo xwin test --locked --manifest-path app-ui/Cargo.toml --target x86_64-pc-windows-msvc --no-run
     cargo xwin clippy --locked --target x86_64-pc-windows-msvc --all-targets -- -D warnings
     cargo xwin clippy --locked --manifest-path app-ui/Cargo.toml --target x86_64-pc-windows-msvc --all-targets -- -D warnings
 
-Run the executable paths printed by successful test builds. Inspect all
-outputs: the library and console binary can produce separate test executables.
-Do not guess a previous hashed path or use stale output after a failed build.
-
-Run tests via Proton runinprefix in a dedicated disposable compatdata
-directory, with a valid Steam client root. Run backend and UI sequentially
-with --test-threads=1 because desktop/focus and Slint test state are shared.
-Never use the live game's prefix for unit tests. Private ENVIRONMENT.md has
-the maintainer's runner recipe.
-
-A sandbox denial refreshing cross-compiler cache files is a tool setup issue,
-not an app compiler failure. Use authorized cache/access mechanisms rather
-than altering app code. Avoid concurrent cargo-xwin setup against one cache.
+Run every test executable printed by successful builds, including separate
+library and console suites. Use `proton runinprefix` with a disposable test
+prefix and valid Steam client root. Never use the game prefix for tests.
+Run suites sequentially with `--test-threads=1` for shared desktop and
+Slint state. See private ENVIRONMENT.md for the local runner. Avoid concurrent
+cargo-xwin setup against one cache.
 
 ## UI verification
 
-Use the official Slint skill and the pinned-version docs. Compile UI changes
-and inspect a render, using preview/check tools where available or a temporary
-testing-backend render/running app otherwise. Existing UI tests demonstrate
-platform initialization and control interaction.
-
-Check default/minimum size, scaling, popup placement and hover/focus states.
-A render verifies appearance; callbacks, persistence and lifecycle need
-behavioral checks. Preview-only APIs and renderer features must not enter
-the shipped feature set.
+Use pinned-version docs. Check a preview, testing-backend render or running
+app at default/minimum size and different scales. Inspect popups, hover and
+focus. Test callbacks, persistence and lifecycle separately. Keep preview-only
+APIs and renderer features out of production.
 
 ## Build and package
 
-Windows:
+### Windows
 
     cargo build --locked --release --manifest-path app-ui/Cargo.toml --target x86_64-pc-windows-msvc
     ./scripts/package-windows.ps1
 
-Use cargo xwin build for cross-compilation. The internal output is
-app-ui/target/x86_64-pc-windows-msvc/release/poe2-auto-flask-ui.exe;
-packaging names the public file poe-auto-flask.exe.
+For cross-compilation use `cargo xwin build`. Package the UI binary
+`poe2-auto-flask-ui.exe` as `poe-auto-flask.exe`. Collect project, locked
+dependency, Slint and Inter licenses. Versioned supplements live in
+`packaging/licenses`. Reuse local notices only with unchanged inputs.
+Collect fresh notices for releases.
 
-Windows packaging collects project, exact registry dependency, Slint and
-font licenses. Missing upstream texts have version-specific supplements in
-packaging/licenses. Never substitute a short dependency list for full notices.
-Reuse notices locally only when the locked dependencies and license inputs
-are demonstrably unchanged. Official releases collect them afresh.
-
-Linux:
+### Linux
 
     cargo build --locked --release --manifest-path linux-launcher/Cargo.toml
     bash scripts/package-appimage.sh windows-artifact linux-launcher/target/release/poe2-auto-flask-linux-launcher dist/poe-auto-flask.AppImage
@@ -116,74 +91,45 @@ Extract a completed AppImage to a disposable directory and compare
 usr/lib/poe2-auto-flask/poe2-auto-flask.exe with the standalone EXE.
 Extraction is not application launch.
 
-The owning manifest controls a release profile; dependency profiles do not
-override app-ui. Production retains thin LTO, one codegen unit, panic abort,
-stripped symbols and software plus optional FemtoVG rendering.
+The shipping Cargo profile belongs to `app-ui`. See [size measurements](BUILD_SIZE.md).
 
 ## Local delivery
 
-Use a named ignored artifact directory containing the EXE/AppImage, notices,
-instructions and validation record. Record base commit, pending patch, tests,
-game/live coverage and hashes.
-
-Fully Quit the previous app before testing a replacement. Closing to tray
-retains it; a second instance for the same config root restores the first.
-A rebuilt file is not proof that its code loaded. Startup disables automation.
-
-A local patch can retain the package version. Label it as a test build rather
-than inventing a release version or tag.
+Keep test builds in a named ignored directory with notices, instructions,
+base commit, diff, validation scope and hashes. A test build can keep the
+current version. [Quit the previous instance](DEBUGGING.md#triage) first.
 
 ## CI and promotion
 
-Build handles pushes/PRs to develop/main and manual dispatch. Its path filters
-and component detection exclude documentation extensions. Documentation-only
-changes do not start automatic builds. Code/toolchain/packaging select affected
-jobs; AppImage packaging needs fresh Windows and launcher artifacts.
-Manual Build dispatch runs all checks.
+Build runs on qualifying pushes and PRs to `develop` and `main`. Documentation
+alone skips automatic builds. Component filters select relevant jobs.
+AppImage packaging needs fresh Windows and launcher artifacts. Manual Build
+runs all checks.
 
-Only Build and Release are current; the old separate UI workflows are gone.
-A locally validated commit may use a skip-CI marker when the maintainer asks.
-That does not suppress an explicitly dispatched Release. Do not carry a
-skip decision over to unrelated tasks automatically.
-
-Develop is the working branch. Inspect remote state and ancestry before an
-authorized promotion so newer work is preserved. Never force-push, rewrite
-release history or switch branches incidentally. When authorized, one
-validated commit can fast-forward both develop and main.
+Before authorized promotion check remote ancestry and preserve newer work.
+Fast-forward when possible. Never force-push. A requested skip-CI marker
+applies only to that promotion. Manual Release remains available.
 
 ## Versions and release notes
 
 The root Cargo package supplies Settings and Windows file/product versions.
-For a requested release version, align all three manifests and own-package
-entries in all three lockfiles. Compiler requirements are separate.
+Update the three manifests and their own-package lockfile entries together.
+Include user-facing additions and fixes in `docs/releases/MAJOR.MINOR.PATCH.md`
+without a `v` prefix in the filename.
 
-User-facing notes live in `docs/releases/MAJOR.MINOR.PATCH.md`, without a `v`
-in the filename. Add the requested version's notes in the same commit as the
-version update, before promotion to main. Describe visible additions and fixes;
-keep implementation details out. Do not restore a README changelog.
+That file in the selected commit is the sole release body, including reruns.
+Preparation rejects missing or blank notes before building. Publishing uses
+the contents unchanged.
 
 ## Manual Release
 
-Publishing is separate from local builds and branch pushes. The maintainer
-normally dispatches Release with MAJOR.MINOR.PATCH. Do not dispatch it or
-create/move tags without explicit authorization.
+The maintainer normally dispatches [Release](../.github/workflows/release.yml)
+with `MAJOR.MINOR.PATCH`. Pushing a version tag also triggers publishing.
 
-Current release.yml behavior:
-
-1. A new manual release uses current main and verifies all three versions.
-2. An existing version tag selects its tagged commit after verifying main
-   ancestry. Reusing a version does not rebuild a newer main under that tag.
-3. Windows and Linux checks/builds run, then packaging.
-4. The publish job creates the new tag when needed and publishes the EXE,
-   AppImage and LICENSES.txt.
-5. A pushed version tag also triggers Release; it is not a branch-promotion shortcut.
-
-Release notes come exclusively from the matching version file in
-`docs/releases/` at the selected release commit. Preparation rejects a missing,
-empty or whitespace-only file before builds start. Publishing copies its
-contents unchanged into the GitHub release body, for new releases and reruns.
-There is no PR-description, README, generated-note or initial-release fallback.
-
-An existing tag must already contain its notes file. Adding notes to a newer
-main commit does not change that tag's source. Do not move the tag to work
-around this; use the explicitly agreed release/version procedure.
+1. A new manual release selects current `main`. An existing `vMAJOR.MINOR.PATCH`
+   tag selects its original commit, which must be on `main`. Later edits to
+   notes on `main` cannot change that commit. Never move a release tag.
+2. Verify all three versions and [release notes](#versions-and-release-notes).
+   Run Windows and Linux checks, builds and packaging.
+3. The publish job creates the tag if needed and publishes `poe-auto-flask.exe`,
+   `poe-auto-flask.AppImage` and `LICENSES.txt`.
