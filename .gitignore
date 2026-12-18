@@ -7,3 +7,6 @@ config.toml
 .idea/
 .vscode/
 .DS_Store
+
+# Persistent maintainer research and chat handoff; never publish live captures.
+/.local/development/

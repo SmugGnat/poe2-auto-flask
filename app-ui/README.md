@@ -4,6 +4,9 @@ This is the production Rust/Slint settings UI, compiled into the same Windows
 executable as the automation backend. Linux packages that executable in an
 AppImage and runs it through the selected game's active Steam Proton.
 This file is the UI architecture and behavior reference.
+Start at the [development guide](../docs/DEVELOPMENT.md) for a new task;
+[Source layout](../docs/SOURCE_LAYOUT.md) maps backend ownership and
+[Debugging](../docs/DEBUGGING.md) separates UI, reader and automation failures.
 
 ## Runtime ownership
 
@@ -45,6 +48,8 @@ icon is used by the sidebar, tray, Windows executable and AppImage.
 - **Settings:** profile-specific Enable in hideouts, plus the app-wide
   Enable / Disable Key, UI Scale and Close to system tray preferences.
 - **Auto Flask menu:** Settings and Quit. The tray offers Open, Settings and Quit.
+- **Rules:** above Profiles in navigation; profile-owned rule list and a
+  full-panel editor with condition groups, actions and a copyable Dry Run report.
 
 Enabled skill headers have a muted disclosure arrow. Clicking the name or
 header space folds or unfolds options without disabling the skill or changing
@@ -74,7 +79,7 @@ condition off. At least one threshold is required when Focus is enabled.
 Profile changes appear in a **Save / Discard** footer on every page. Invalid
 or unsaved drafts block profile switching. Selecting another utility first
 captures the current utility's draft and then loads that utility's own state.
-Unknown/unexposed profile fields survive saves. Stale profile revisions are
+Recognized profile fields unexposed by a control survive saves. Stale profile revisions are
 rejected rather than overwriting external edits. Creating a profile activates
 it; duplicating another profile leaves the current selection unchanged.
 Reset changes automation settings, preserving the profile's identity and
@@ -105,6 +110,20 @@ you return to the list. The condition picker hides entries unsupported by the
 selected game. Nearby Enemies can count only enemies with or without a selected
 buff/debuff; its searchable picker retains captured enemy effects for the session. See [Custom rules](../docs/CUSTOM_RULES.md) for conditions and
 per-game availability.
+
+New rule names start empty with placeholder text. Adding a condition does not
+immediately flag its unfinished fields. Save and Dry Run validate the draft;
+the fixed error banner remains below the header while scrolling, and affected
+fields are highlighted. Errors identify Group and Condition rather than legacy
+branch/row implementation terms. Fixing a field clears its relevant error.
+
+The rule list uses an Enabled badge: green when both the rule and master switch
+are on, muted when the master is off. It is independent of automation arming.
+Pickers use distinct Hotbar (PoE2), Active, Seen and Known badges. Captured
+names are suggestions, not live condition results. Searchable popups size to
+their current results and retain their opening direction until dismissed.
+Dry Run uses uniform Pass/Fail/N/A badges and separates conditions from action
+readiness and relevant reader details. Copy Report produces shareable text.
 
 Input conditions share Down / Up / Held / Pressed / Released choices across both
 games. Held defaults to 500 ms; Pressed uses an empty/zero duration for a single
@@ -159,7 +178,8 @@ automation indicators, optional character name, Life/Mana/Shield and area.
   dot continues to show the enabled/disabled setting, including while paused.
   Focusing the UI preserves unresolved backend failures for inspection.
 - Vitals use unreserved maxima and comma grouping, such as `4,364/4,364`.
-  Verified absent PoE1 Shield displays `0/0`; unavailable data uses a dash.
+  Verified absent Shield displays `0/0` in either game; unavailable data uses
+  a dash. A zero maximum has no defined percentage in rule conditions.
 - Character names are shown for either game when the current player can be verified.
 
 The bridge opens an independent read-only session through the validated game
@@ -257,6 +277,8 @@ Its context menu uses the same Slint rows, font and scale as the main window.
 It opens beside the tray pointer. When focused, it dismisses on Escape or
 loss of focus.
 Open and Settings restore and activate the main window.
+Occasionally Proton requires another right-click before the menu appears;
+this minor focus issue remains unresolved and is distinct from restoration.
 
 ## Source files
 
@@ -265,6 +287,7 @@ Open and Settings restore and activate the main window.
 | `ui/main.slint` | Pages, shared controls, menus, tooltip state, tray |
 | `src/main.rs` | Editor drafts, callbacks, persistence, presentation lifecycle |
 | `src/input_ui.rs` | Broad rule-input recording and key/button formatting |
+| `src/skill_names.rs`, `data/*-skill-names.tsv` | Per-game names, aliases, attribute colors and catalog entries |
 | `src/rules_ui.rs` | Rule drafts, selection, validation and on-demand previews |
 | `src/rules_ui/inspection.rs` | Bounded inspection queue and reusable read-only reader |
 | `src/backend_host.rs` | Automation worker lifetime, status bridge, telemetry formatting |
@@ -280,9 +303,10 @@ Short unit suites stay at the end of their module; longer suites live in child
 
 ## Build, packaging and validation
 
-See the [root build instructions](../README.md#build-from-source) for packaging
-and the [development guide](../docs/DEVELOPMENT.md#local-checks) for formatting,
-Clippy, both Windows test suites and the launcher checks.
+See the [root build instructions](../README.md#build-from-source) for a short
+source-build guide and [Build and release](../docs/BUILD_AND_RELEASE.md) for
+formatting, Clippy, both Windows test suites, launcher checks and isolated
+Proton execution.
 Use the official Slint skill for `.slint` work; compile and inspect a render
 after UI edits. Non-release builds retain compiler metadata for click-level
 Slint regression tests. Release builds omit that test metadata.

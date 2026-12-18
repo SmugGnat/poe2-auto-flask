@@ -226,3 +226,131 @@ fn invalid_cooldown_entries_do_not_hide_other_skill_states() {
     assert_eq!(reading[&42].unwrap().remaining, 2);
     assert_eq!(reading[&43], None);
 }
+
+#[test]
+fn three_weapon_set_variants_use_the_current_count_and_match_bound_variants() {
+    let ids = [0x8604_0040, 0x8604_0041, 0x8604_0042];
+    let mut skills = Skills {
+        entries: ids.map(|id| skill("SharedPlayer", id)).into(),
+        cooldowns: Some(
+            ids.into_iter()
+                .zip([1, 2, 0])
+                .map(|(id, remaining)| {
+                    (
+                        id,
+                        Some(Uses {
+                            maximum: 3,
+                            remaining,
+                        }),
+                    )
+                })
+                .collect(),
+        ),
+        weapon_set: Some(2),
+        visible_slots: BTreeSet::from([ids[1] as usize]),
+    };
+    for (set, remaining) in [1, 2, 0].into_iter().enumerate() {
+        skills.weapon_set = Some(set as u32);
+        assert_eq!(skills.find("Shared").unwrap().unwrap().runtime_id, ids[set]);
+        assert_eq!(skills.uses_remaining("Shared"), Some(remaining));
+        assert_eq!(
+            skills.cooldown_readiness("Shared"),
+            Some(if remaining == 0 {
+                Readiness::NotUsable
+            } else {
+                Readiness::Usable
+            })
+        );
+        assert_eq!(skills.stored_use_names(|_| true).unwrap(), ["SharedPlayer"]);
+        for id in ids {
+            assert!(skills.matches_slot("Shared", id as usize));
+        }
+    }
+    skills.entries.push(skill("SharedPlayer", 0x8704_0042));
+    skills.visible_slots.clear();
+    assert!(
+        skills.find("Shared").is_err(),
+        "separate grants must remain ambiguous"
+    );
+}
+
+#[test]
+fn deployment_scope_unifies_three_weapon_sets_and_preserves_subskills() {
+    let mut skills = Skills {
+        entries: vec![
+            skill("SummonPlayer", 0x8604_0040),
+            skill("SummonPlayer", 0x8604_0041),
+            skill("SummonPlayer", 0x8604_0042),
+            skill("SummonAttackPlayer", 0x8604_1042),
+        ],
+        cooldowns: None,
+        weapon_set: Some(2),
+        visible_slots: BTreeSet::new(),
+    };
+    assert_eq!(
+        skills.deployment_sources("Summon").unwrap(),
+        BTreeSet::from([0x8604_0040])
+    );
+    assert_eq!(
+        skills.deployment_sources("SummonAttack").unwrap(),
+        BTreeSet::from([0x8604_1040])
+    );
+    skills.entries.push(skill("OtherPlayer", 0x8604_0042));
+    assert!(skills.deployment_sources("Summon").is_err());
+}
+
+#[test]
+fn third_set_selector_is_known_and_unsupported_encodings_remain_unavailable() {
+    for index in 0..3 {
+        assert_eq!(decode_weapon_set(index), Some(index as u32));
+        assert_eq!(
+            runtime_weapon_set(0x8604_0040 + index as u32),
+            Some(index as u32)
+        );
+    }
+    for index in [-1, 3, i32::MIN, i32::MAX] {
+        assert_eq!(decode_weapon_set(index), None);
+    }
+    for id in [0x8604_0002, 0x8604_0043, 0x8604_00C3] {
+        assert_eq!(runtime_weapon_set(id), None);
+        assert_eq!(deployment_source(id), id);
+    }
+}
+
+#[test]
+fn a_missing_current_variant_uses_only_a_unique_bound_variant() {
+    let first = 0x8604_0040;
+    let second = 0x8604_0041;
+    let mut skills = Skills {
+        entries: vec![skill("SharedPlayer", first), skill("SharedPlayer", second)],
+        cooldowns: None,
+        weapon_set: Some(2),
+        visible_slots: BTreeSet::new(),
+    };
+    assert!(skills.find("Shared").is_err());
+    skills.visible_slots.insert(second as usize);
+    assert_eq!(skills.find("Shared").unwrap().unwrap().runtime_id, second);
+    skills.visible_slots.insert(first as usize);
+    assert!(skills.find("Shared").is_err());
+}
+
+#[test]
+fn weapon_set_selection_preserves_other_source_flags() {
+    let ids = [0x8604_00C0, 0x8604_00C1, 0x8604_00C2];
+    let mut skills = Skills {
+        entries: ids.map(|id| skill("SharedPlayer", id)).into(),
+        cooldowns: None,
+        weapon_set: Some(2),
+        visible_slots: BTreeSet::new(),
+    };
+    for (set, id) in ids.into_iter().enumerate() {
+        skills.weapon_set = Some(set as u32);
+        assert_eq!(skills.find("Shared").unwrap().unwrap().runtime_id, id);
+        assert_eq!(deployment_source(id), ids[0]);
+        assert!(skills.matches_slot("Shared", ids[2] as usize));
+    }
+    assert!(!same_weapon_set_variant(
+        &skills.entries[0],
+        &skill("SharedPlayer", 0x8604_0041)
+    ));
+}

@@ -7,9 +7,16 @@ through the native launcher in the selected game's active Proton environment.
 
 ## Before making changes
 
-- Read `app-ui/README.md` for UI architecture, lifecycle and presentation rules.
-- Read `docs/PROFILES.md` when changing settings or persistence, and
-  `docs/SOURCE_LAYOUT.md` for module ownership.
+- Read [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md), then the guides relevant to
+  the task in its reading map. Check branch, working tree and recent commits;
+  preserve existing uncommitted work.
+- Read [app-ui/README.md](app-ui/README.md) for UI architecture, lifecycle and
+  presentation work, [docs/PROFILES.md](docs/PROFILES.md) for persistence, and
+  [docs/SOURCE_LAYOUT.md](docs/SOURCE_LAYOUT.md) for ownership.
+- When present, read `.local/development/HANDOFF.md` for pending local work and
+  validation. Detailed research and machine-specific instructions live beside
+  it in `RESEARCH.md` and `ENVIRONMENT.md`. These files are private and ignored
+  by Git. Their absence on another checkout does not block ordinary development.
 - Read the relevant source before changing behavior. Code is authoritative.
 - Use the official Slint skill when reviewing or editing `.slint` files or
   their Rust integration. Compile changes and inspect a render for UI edits.
@@ -23,7 +30,14 @@ through the native launcher in the selected game's active Proton environment.
 - Build validation runs on `develop`; promote to `main` only after review
   and validation. Release publishing is a separate, explicit operation.
 - Do not create or move release tags unless explicitly requested.
-- See the build and release instructions in `README.md` and `app-ui/README.md`.
+- Do not commit, push or publish merely because implementation is complete.
+  A requested skip-CI promotion requires passed local checks and applies only
+  to that promotion. Documentation-only changes are excluded from automatic
+  Build runs by the workflow's path filters.
+- See [docs/BUILD_AND_RELEASE.md](docs/BUILD_AND_RELEASE.md) for exact checks,
+  packaging, versioning and manual release behavior. Release requires a
+  nonempty `docs/releases/MAJOR.MINOR.PATCH.md` in the selected release commit;
+  that file is the sole release-note source.
 
 ## Proven backend constraints
 
@@ -31,6 +45,9 @@ through the native launcher in the selected game's active Proton environment.
 - Game memory is read-only. Input uses the existing validated dispatcher.
 - Do not add memory writes, injection, drivers, services or root/admin requirements.
 - Preserve fail-closed behavior, focus/area/chat gating and stale-state rejection.
+- Keep PoE1 and PoE2 memory readers, layouts and interpretation separate.
+  Share typed results and orchestration, not game-specific parsers. A valid
+  empty/zero observation is different from an unreadable observation.
 - Avoid changing memory readers, classification, input, bindings or flask
   decisions unless the task requires it.
 - The automation key defaults to F11 and is configurable in Settings. It only
@@ -94,3 +111,17 @@ and test placement across all three crates.
 Prefer straightforward Rust, small dependencies and concise public wording.
 Avoid unnecessary abstractions, background services and continuously running
 presentation work.
+
+## Documentation and handoff
+
+- Code and the current working tree are authoritative. Update the relevant
+  guide with behavioral changes and record actual validation and its limits.
+- Keep the root README user-facing: purpose, features, usage and source builds.
+  Put contributor procedures in `docs/` and UI ownership in `app-ui/README.md`.
+- Keep detailed game addresses, discovery routes, signatures and live captures
+  out of public documentation. Use `.local/development/` for that research;
+  never force-add it. Preserve useful research there before cleaning `target/`.
+- Update the private handoff when present so a new chat can resume pending
+  work without relying on conversation history or temporary files.
+- The maintainer evaluates final runtime performance externally. Do not add
+  routine intermediate CPU benchmarks unless requested.

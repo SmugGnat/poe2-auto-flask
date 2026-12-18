@@ -443,7 +443,11 @@ impl Observations {
         binding: Option<usize>,
     ) -> Option<SkillReadiness> {
         use poe2::skills::Readiness;
-        let player_cooldown = self.skills(process, session)?.cooldown_readiness(id);
+        let skills = self.skills(process, session)?;
+        // Dispatch requires a verified active set. Dry Run must also retain
+        // an unavailable result if that part of action validation cannot run.
+        skills.weapon_set()?;
+        let player_cooldown = skills.cooldown_readiness(id);
         match player_cooldown {
             Some(Readiness::NotFound) => return Some(SkillReadiness::NotFound),
             Some(Readiness::NotUsable) => return Some(SkillReadiness::NotUsable),

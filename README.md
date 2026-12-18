@@ -119,6 +119,8 @@ bash scripts/package-appimage.sh windows-artifact \
 Development builds are also available from the repository's **Build** workflow
 on `develop`. For contributor checks and project organization, see the
 [development guide](docs/DEVELOPMENT.md) and [source layout](docs/SOURCE_LAYOUT.md).
+The [build and release guide](docs/BUILD_AND_RELEASE.md) covers contributor
+validation, cross-compilation and packaging in more detail.
 
 ## License
 

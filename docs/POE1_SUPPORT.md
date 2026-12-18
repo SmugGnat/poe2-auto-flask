@@ -224,31 +224,11 @@ absent; a confirmed active offering buff blocks another attempt.
 
 ## Diagnostics, validation and limitations
 
-```sh
-./poe-auto-flask.AppImage --game poe1 --debug
-./poe-auto-flask.AppImage --game poe1 --debug --nearby
-```
-
-Both modes are read-only and send no automation input. The second reports
-monster rarity counts and corpse candidates at 60/100 units, plus optional
-skill readiness. It also captures up to 16 Unique bosses within 150 units,
-including their identity, Life percentage, targetable/hidden fields, current
-filter category, named boss states, full buff/modifier names and numeric stat
-IDs/values. Boss observations target a 250 ms cadence and include elapsed
-timestamps. Full snapshots print on first detection; later output reports
-changes, including added/removed buffs and old/new state and stat values.
-Bosses entering or leaving the diagnostic view are reported; a departure can
-also mean the boss moved outside range or beyond the 16-boss limit. Interrupted
-captures restart with full snapshots. Unavailable fields remain explicitly
-unavailable; raw flags and state values do not establish damageability.
-With Bone Offering enabled in the profile, debug output shows its readiness
-and whether the buff is visible on the player or their deployed minions.
-This extra work runs only in read-only debug mode. Automation retains its
-750 ms census cache.
-Normal diagnostics include vitals, area, chat, flasks,
-charges/costs, effects and movement. `Helper CPU` reports process CPU relative
-to one logical core over roughly five seconds; census wall time is remote
-scan duration, not CPU time. These diagnostics remain supported tooling.
+Use [Debugging](DEBUGGING.md) for the supported read-only console commands,
+Dry Run, process/build identification and capture procedures. PoE1 debug can
+opt into nearby/corpse and change-oriented boss observations. This diagnostic
+work is separate from the automation census and never sends input. Detailed
+research captures and field-discovery procedures stay in the private local guide.
 
 Input remains gated by foreground focus, allowed area, living player,
 chat/UI state, grace period, valid bindings, charges, effects and fresh
@@ -262,5 +242,6 @@ config/profile behavior and dispatch failure paths. User live PoE1/Proton
 testing covers connection, vitals/name/area, binding discovery, common flask
 and nearby rules, configuration changes, focus/area safety and UI/tray
 integration. This does not certify every utility/modifier/build or future
-game updates. Broader platform checks are deferred; the final external
-performance review follows testing the `develop` CI artifacts.
+game updates. Record new platform/character coverage explicitly. Runtime
+performance is assessed externally by the maintainer when needed, rather
+than remeasured between routine development changes.

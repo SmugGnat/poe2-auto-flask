@@ -13,7 +13,6 @@ on:
 
 permissions:
   contents: write
-  pull-requests: read
 
 jobs:
   prepare:
@@ -109,6 +108,12 @@ jobs:
 
           if [[ "$ui_version" != "$version" ]]; then
             echo "Release version $version does not match app-ui/Cargo.toml version $ui_version." >&2
+            exit 1
+          fi
+
+          notes="docs/releases/$version.md"
+          if [[ ! -s "$notes" ]] || [[ -z "$(tr -d '[:space:]' < "$notes")" ]]; then
+            echo "Release notes must exist and contain text: $notes" >&2
             exit 1
           fi
 
@@ -277,61 +282,10 @@ jobs:
 
       - name: Prepare release notes
         env:
-          GH_TOKEN: ${{ github.token }}
           RELEASE_TAG: ${{ needs.prepare.outputs.tag }}
-          RELEASE_SHA: ${{ needs.prepare.outputs.sha }}
         run: |
           set -euo pipefail
-
-          previous_tag=$(gh api "repos/$GITHUB_REPOSITORY/releases?per_page=100" \
-            --jq ".[] | select(.draft == false and .tag_name != \"$RELEASE_TAG\") | [.published_at, .tag_name] | @tsv" \
-            | sort -r \
-            | head -n 1 \
-            | cut -f2 || true)
-
-          if [[ -z "$previous_tag" ]]; then
-            cat > release-notes.md <<'EOF'
-          Initial public release.
-
-          - Automatic Life and Mana flask use with configurable thresholds
-          - Reads PoE2 flask bindings automatically
-          - Windows x64 executable and Linux x86-64 AppImage
-          EOF
-          else
-            release_summary=$(gh api \
-              "repos/$GITHUB_REPOSITORY/commits/$RELEASE_SHA/pulls" \
-              --jq 'map(select(.merged_at != null and .base.ref == "main")) | first | .body // ""')
-
-            if [[ -n "$release_summary" ]]; then
-              first_line=$(printf '%s\n' "$release_summary" | head -n 1)
-              if [[ "$first_line" == "Prepare $RELEASE_TAG." ]]; then
-                release_summary=$(printf '%s\n' "$release_summary" | tail -n +2 | sed '/./,$!d')
-              fi
-            else
-              release_summary=$(awk -v heading="## Version ${RELEASE_TAG#v}" '
-                $0 == heading { found = 1; next }
-                found && /^## / { exit }
-                found { print }
-              ' README.md | sed '/./,$!d')
-            fi
-
-            if [[ -n "$release_summary" ]]; then
-              {
-                echo '## Highlights'
-                echo
-                printf '%s\n' "$release_summary"
-                echo
-                printf '**Full Changelog**: https://github.com/%s/compare/%s...%s\n' \
-                  "$GITHUB_REPOSITORY" "$previous_tag" "$RELEASE_TAG"
-              } > release-notes.md
-            else
-              gh api --method POST "repos/$GITHUB_REPOSITORY/releases/generate-notes" \
-                -f "tag_name=$RELEASE_TAG" \
-                -f "target_commitish=$RELEASE_SHA" \
-                -f "previous_tag_name=$previous_tag" \
-                --jq '.body' > release-notes.md
-            fi
-          fi
+          cp -- "docs/releases/${RELEASE_TAG#v}.md" release-notes.md
 
       - name: Create release tag
         if: github.event_name == 'workflow_dispatch'

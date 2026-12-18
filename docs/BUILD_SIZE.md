@@ -1,6 +1,7 @@
 # Build-size review
 
-Local comparison on 2026-12-11, using the current 1.1.2 development tree.
+Historical local comparison on 2026-12-11, using the then-unreleased PoE2
+development work based on version 1.1.2. These are not current artifact sizes.
 No size experiment has been adopted in the production manifests.
 
 ## Measured candidates
@@ -68,10 +69,14 @@ would be needed before targeting a particular library.
 `LICENSES.txt` is about 3.42 MiB uncompressed and is already compressed inside
 the AppImage. Its coverage is required, so it is not a removal candidate.
 
-## Current delivery
+## Delivery at the time of comparison
 
 The local test EXE and AppImage use the normal production feature set and
 optimization settings. Formatting, Clippy, backend/UI/launcher tests, launch
 routing, release cross-builds and AppImage assembly were checked separately
 from these experiments. The size candidates remain temporary comparison
 artifacts. No release version, tag, branch or CI workflow was changed.
+
+Use [Build and release](BUILD_AND_RELEASE.md) for current packaging and
+validation. Recheck the effective manifests before considering an experiment;
+these measurements do not authorize changing production optimization or features.

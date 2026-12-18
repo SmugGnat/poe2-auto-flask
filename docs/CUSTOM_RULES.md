@@ -1,6 +1,6 @@
 # Custom Rules
 
-Use **Rules** to add skill and flask automation to the selected profile. Each new rule
+Use **Rules** to add skill, flask and input automation to the selected profile. Each new rule
 starts disabled. Turn on the rule and **Custom Rules**, then use **Save**.
 The game still needs the configured automation shortcut (default F11).
 
@@ -18,7 +18,10 @@ The game still needs the configured automation shortcut (default F11).
 3. In **Then**, choose **Cast Skill**, **Use Flask** or **Input**. To cast a skill, search by
    name or ID, or type an internal ID and press Enter. **Active** marks effects
    present in the latest live reading and skills available to the character,
-   including skills on cooldown. **Known** marks IDs supplied by the app. In PoE2,
+   including skills on cooldown. **Seen** marks session history and **Known**
+   marks IDs supplied by the app. In PoE2, current hotbar skills appear first
+   with a distinct **Hotbar** badge. These badges describe availability, not
+   readiness or whether a skill can be cast manually. In PoE2,
    selecting a skill fills the keybind when the live hotbar and the current
    keyboard or WASD bindings identify a supported key. You can also record your
    binding manually. Set **Minimum Interval** in milliseconds.
@@ -34,8 +37,9 @@ The game still needs the configured automation shortcut (default F11).
    checking a skill’s readiness or a flask’s charges/effect. It does not hold
    inputs or run sequences. Keys/buttons already held by you are left alone.
    Check the flask in that slot if you change your equipment. The minimum
-   interval defaults to 1,000 ms. PoE2 skill rules accept values as low as
-   300 ms, and PoE1 rules start at 1,000 ms.
+   interval defaults to 1,000 ms. All PoE2 action types accept values as low as
+   300 ms, and PoE1 actions start at 1,000 ms. The maximum is 300,000 ms.
+   A sent key does not confirm a completed cast; game animations can interrupt it.
    **Movement** defaults to **Any**, which allows the action regardless of
    movement. **Running** requires a continuous run for the entered time in
    milliseconds. PoE2 also counts sustained sprinting as running. Use `0`
@@ -70,6 +74,10 @@ With Custom Rules off, its rules leave their keys available as well.
 If enabling an action creates a conflict, change that action's keybind
 before saving. Validation also checks the automation shortcut and available
 game flask bindings. The backend checks current flask bindings before input.
+
+The list's **Enabled** badge is green only when the individual rule and
+Custom Rules are both on. This describes saved/draft configuration, not whether
+automation is currently armed or the rule's conditions match.
 
 ## Hold a Channelling Skill
 
@@ -110,7 +118,7 @@ not substitute a tap if channel detection is unavailable.
 | Condition | Evaluation |
 | --- | --- |
 | Input | Keyboard key, modifier chord or mouse button. Choose Down, Up, Held, Pressed or Released. Available in both games; details below. |
-| Life, Mana, Shield | Current points or percent of the usable maximum. A verified absent PoE1 Shield pool gives zero points and an unavailable percentage. |
+| Life, Mana, Shield | Current points or percent of the usable maximum. In either game, a verified absent Shield pool gives zero points and an unavailable percentage. |
 | Runic Ward | Current PoE2 Ward in points or percent of maximum. A verified zero maximum gives zero points and an unavailable percentage. |
 | Buff | Presence, finite remaining duration, or stacks. Choose a buff ID or type your own. Stacks use the highest count for buffs with a shared counter. PoE2 adds records when the buff's game data indicates independently stacking effects, such as Purple Flames of Chayula and Rip's Blood Remnants. Optionally filter by **Source Skill** when sources are available. Older instance-count checks still count separate effect entries. |
 | Rage | Current PoE2 Rage in points. |
@@ -165,6 +173,10 @@ Numeric checks use `=`, `≠`, `>`, `≥`, `<` and `≤`. Percentages are compar
 before display rounding. Missing observations are unavailable, including
 absence and inequality checks. An **Any** group can still match through
 another confirmed observation.
+
+Time Left uses the longest matching finite remaining duration. It does not
+necessarily describe the next expiring stack. Legitimate PoE2 resource Overflow
+can exceed the ordinary maximum; the app preserves that reading.
 
 The picker only offers conditions supported by the selected game. Runic Ward,
 Rage and Darkness are PoE2 entries; PoE1 Rage uses **Buff → Stacks**. Exerted Attacks
@@ -258,6 +270,11 @@ and the observed counts by deployment type and source for comparison with the
 game's counters. For an owned-entity buff condition, Reader Details also shows
 how many living, awake entities in the selected scope have the effect.
 
+The same summoning-skill scope is available for PoE2 totems and minions.
+**Source Skill** on Owned Entity selects which summons to inspect. **Source
+Skill** on a buff selects the skill that applied that effect. These are separate
+filters: a summon can receive a buff from another skill.
+
 For totem upkeep, choose **Owned Entity → Count < 3**, select the summoning
 skill, and enable **Distance ≤ 75**. This counts only matching living, awake
 summons within 75 grid units, so distant summons do not prevent replacements.
@@ -298,8 +315,15 @@ still targets the skill on the current hotbar before pressing it. If you move
 the skill or change its key in game, select it again to update the rule.
 PoE2 readiness checks the game’s hotbar state for requirements such as Combo,
 Ward and Power Charges. Explicit Combo and Ward conditions remain available
-for custom thresholds. The reader resolves stat and movement animation IDs by
-name from the running client’s loaded data.
+for custom thresholds. A readiness condition for another skill does not replace
+the cast action's own readiness check. Skills without a current hotbar assignment
+can have unavailable readiness even when they appear in a catalog.
+
+PoE2 supports three weapon sets where the character has unlocked them. Shared
+skills select the current set's variant; cross-set skills bound on the current
+bar remain eligible. Unknown active-set state and ambiguous unrelated grants
+remain unavailable. See [PoE2 support](POE2_SUPPORT.md) for the current contract
+and known limitations.
 The PoE2 input checks also require closed chat and a verified absence of grace
 period. PoE2 Dry Run reports the selected flask's binding, charges, and
 active-effect status.

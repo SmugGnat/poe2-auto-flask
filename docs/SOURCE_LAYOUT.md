@@ -30,6 +30,7 @@ binary. The AppImage bundles that same Windows application.
 | `bindings.rs`, `input.rs` | Shared INI/key parsing, Windows Documents lookup and input primitives |
 | `input/condition.rs`, `input/keys.rs`, `input/monitor.rs` | Shared input-rule schema/names and process-scoped event snapshots |
 | `input/monitor/listener.rs` | Demand-driven passive Windows keyboard/mouse notifications on their own message thread |
+| `input/held.rs` | Owned key/modifier releases, hold lease and watchdog |
 | `process.rs`, `entity.rs`, `platform.rs` | Windows process reads, named components and platform checks |
 | `rules.rs`, `rule_runtime.rs`, `rule_runtime/channel.rs` | Profile rule schema, validation, observation and dispatch scheduling |
 | `discovery_cache.rs`, `movement.rs` | Recoverable immutable-discovery caches and continuous-motion timing |
@@ -102,6 +103,48 @@ See [development conventions](DEVELOPMENT.md) for the repository-wide policy.
   request. The worker waits when idle and rejects stale UI results.
 - Linux process/Steam discovery occurs at launch, outside all automation ticks.
 
+## Decision and failure flow
+
+The engine attaches/refreshes the selected game session, loads the active
+configuration and checks global safety. Its game adapter takes the decision
+snapshot and proposes eligible built-in/custom actions. Optional observations
+are requested by enabled consumers, not continuously collected for every field.
+
+A candidate is not permission to send input. The shared dispatcher and game
+policy revalidate identity, readiness, binding, focus and relevant state before
+output. Readiness and interval bookkeeping remain distinct from confirmation
+that the game completed the cast. Requests in one rule pass share skill/hotbar
+snapshots and discoveries, while live usability can be revalidated. Final
+verification protects against intervening changes. Keep this distinction when
+removing apparent duplicate reads.
+
+The session owns common per-tick data. Game-specific caches own their own
+dynamic observations and immutable discoveries. `DiscoveryCache` retains
+successful discoveries, backs off transient failures and keeps unsupported
+layouts unavailable until its owner is replaced. A name-history cache in the
+editor has no authority over live conditions.
+
+`runtime/failure.rs` carries owned failure context to the UI. Backend and
+presentation failures have separate ownership; display-read failure cannot
+pause otherwise valid automation. Preserve the original cause through retries
+and clear it on recovery. See [Debugging](DEBUGGING.md).
+
+## Frontend ownership
+
+`app-ui/src/main.rs` owns the editor, profile callbacks and presentation
+lifecycle. `rules_ui.rs` owns rule drafts and validation; its `inspection.rs`
+worker owns independent read-only requests. `input_ui.rs` translates recorder
+events. `skill_names.rs` owns game-specific catalogs and readable names.
+`backend_host.rs` owns the backend lifetime, status bridge and presentation
+telemetry. `desktop.rs` and `tray.rs` own platform integration. The Slint file
+renders these owned models; it does not query the process.
+
+The Linux launcher owns discovery and invocation, not configuration decisions
+or a second game reader. Packaging scripts create the same public payloads
+for local, Build and Release runs.
+
 See [PoE1 support](POE1_SUPPORT.md) for game-specific safety and limitations,
-[Profiles](PROFILES.md) for persistence and the [root README](../README.md)
-for checks, artifacts and the `develop` → `main` release workflow.
+[PoE2 support](POE2_SUPPORT.md), [Profiles](PROFILES.md) for persistence and
+[Build and release](BUILD_AND_RELEASE.md) for checks and promotion. Detailed
+reader discovery belongs in the private local research guide referenced by
+[AGENTS.md](../AGENTS.md).

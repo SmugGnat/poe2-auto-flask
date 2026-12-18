@@ -11,6 +11,11 @@ use super::Probe;
 
 pub(crate) mod channeling;
 
+// Equipment skill IDs use 40/41/42 for the three supported weapon sets.
+// Keep unsupported selector/source encodings unavailable.
+const WEAPON_SET_COUNT: u32 = 3;
+const WEAPON_SET_SOURCE: u32 = 0x40;
+
 pub(crate) struct Skill {
     pub name: String,
     granted_id: Option<String>,
@@ -69,16 +74,17 @@ impl Skills {
         let Some(second) = all.next() else {
             return Ok(Some(first));
         };
-        // Known PoE2 weapon-set pairs have the same grant ID and differ only
-        // in the last bit of their equipment ID (the 40/41 suffix).
+        // Variants of one grant share their source except for its set index.
         // The slot can keep pointing at the other set after a weapon swap.
-        if all.next().is_none() && same_weapon_set_pair(first, second) {
+        if same_weapon_set_variant(first, second)
+            && all.all(|skill| same_weapon_set_variant(first, skill))
+        {
             if let Some(weapon_set) = self.weapon_set {
-                return Ok(Some(if first.runtime_id & 1 == weapon_set {
-                    first
-                } else {
-                    second
-                }));
+                let mut current = matching()
+                    .filter(|skill| runtime_weapon_set(skill.runtime_id) == Some(weapon_set));
+                if let (Some(skill), None) = (current.next(), current.next()) {
+                    return Ok(Some(skill));
+                }
             }
         }
         let mut slotted = matching().filter(|skill| self.visible_slots.contains(&skill.address));
@@ -102,7 +108,7 @@ impl Skills {
             || self
                 .entries
                 .iter()
-                .any(|entry| entry.address == address && same_weapon_set_pair(selected, entry))
+                .any(|entry| entry.address == address && same_weapon_set_variant(selected, entry))
     }
 
     pub(crate) fn cooldown_readiness(&self, name: &str) -> Option<Readiness> {
@@ -227,10 +233,26 @@ impl Skills {
     }
 }
 
-fn same_weapon_set_pair(left: &Skill, right: &Skill) -> bool {
+fn same_weapon_set_variant(left: &Skill, right: &Skill) -> bool {
     left.preferred_id() == right.preferred_id()
-        && left.runtime_id ^ right.runtime_id == 1
-        && left.runtime_id & 0x7E == 0x40
+        && left.runtime_id != right.runtime_id
+        && runtime_weapon_set(left.runtime_id).is_some()
+        && runtime_weapon_set(right.runtime_id).is_some()
+        && deployment_source(left.runtime_id) == deployment_source(right.runtime_id)
+}
+
+fn runtime_weapon_set(runtime_id: u32) -> Option<u32> {
+    // The old pair reader also accepted the high source flag. Keep that flag
+    // in the source identity; only the known set index is normalized.
+    (runtime_id & 0x7F)
+        .checked_sub(WEAPON_SET_SOURCE)
+        .filter(|&index| index < WEAPON_SET_COUNT)
+}
+
+fn decode_weapon_set(index: i32) -> Option<u32> {
+    u32::try_from(index)
+        .ok()
+        .filter(|&index| index < WEAPON_SET_COUNT)
 }
 
 pub(crate) fn matching_id(left: &str, right: &str) -> bool {
@@ -363,7 +385,7 @@ pub(crate) fn current_weapon_set(process: &Process, probe: &Probe) -> Option<u32
     let index = process
         .read_i32(stats + super::offsets::stats::WEAPON_SET)
         .ok()?;
-    matches!(index, 0 | 1).then_some(index as u32)
+    decode_weapon_set(index)
 }
 
 pub(super) fn read_cooldowns(
@@ -404,7 +426,7 @@ fn decode_cooldowns(entries: &[u8]) -> BTreeMap<u32, Option<Uses>> {
 
 pub(super) fn deployment_source(runtime_id: u32) -> u32 {
     // Weapon-set variants identify the same creator. Subskill bits remain significant.
-    runtime_id & !1
+    runtime_weapon_set(runtime_id).map_or(runtime_id, |index| runtime_id - index)
 }
 
 pub(crate) fn deployment_catalog(
