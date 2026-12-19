@@ -65,6 +65,13 @@ records only when their definitions specify stacking, as for Purple Flames
 and Blood Remnants. Use the matching warcry as the source for
 [empowered attacks](CUSTOM_RULES.md#buffs-and-stacks).
 
+Use [Recent Actions → Hit an Enemy](CUSTOM_RULES.md#recent-actions) for
+modifiers such as increased minion damage if you've hit recently. The game
+reports the player's hit state separately from the modifier amount. This
+condition has no corresponding player or minion buff and provides no
+remaining duration. Characters without a relevant modifier may lack the
+hit state entirely.
+
 Filter hostile living enemies by grid distance and rarity before requesting
 effects. Grid distance is independent of screen bounds. Targetable enemies
 may still be invulnerable during encounter phases. Verify new cases live.

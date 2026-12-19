@@ -393,6 +393,7 @@ pub enum Field {
     WardPercent,
     Rage,
     Darkness,
+    HitEnemyRecently,
     PlayerBuff,
     BuffCopies,
     BuffSeconds,
@@ -420,6 +421,7 @@ impl Field {
             self,
             Self::Rage
                 | Self::Darkness
+                | Self::HitEnemyRecently
                 | Self::SkillCombo
                 | Self::SkillAmmo
                 | Self::SkillGlory
@@ -513,6 +515,7 @@ impl Field {
             self,
             Self::PlayerBuff
                 | Self::Input
+                | Self::HitEnemyRecently
                 | Self::SkillPresent
                 | Self::SkillReady
                 | Self::AreaName

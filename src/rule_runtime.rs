@@ -1227,6 +1227,9 @@ impl<'a> Observation<'a> {
                 }
             },
             Field::Rage => self.poe2_resource("rage").map(f64::from),
+            Field::HitEnemyRecently => {
+                boolean(self.poe2.hit_enemy_recently(self.process, self.session)?)
+            }
             Field::Darkness => self
                 .poe2
                 .darkness(self.process, self.session)

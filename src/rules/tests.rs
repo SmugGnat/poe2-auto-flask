@@ -238,6 +238,36 @@ fn game_neutral_toml_round_trips_nested_branches() {
 }
 
 #[test]
+fn recent_hit_is_a_poe2_boolean_and_needs_a_reading_for_both_answers() {
+    let mut check = Condition {
+        field: Field::HitEnemyRecently,
+        evaluator: Evaluator::Equal,
+        value: 1,
+        ..Condition::default()
+    };
+    assert!(check.field.supports(Game::Poe2));
+    assert!(!check.field.supports(Game::Poe1));
+    assert!(!check.field.is_buff());
+    check.validate().unwrap();
+    assert_eq!(check.matches(Some(1.0)), Match::Yes);
+    assert_eq!(check.matches(Some(0.0)), Match::No);
+    assert_eq!(check.matches(None), Match::Unavailable);
+    check.evaluator = Evaluator::NotEqual;
+    check.validate().unwrap();
+    assert_eq!(check.matches(Some(1.0)), Match::No);
+    assert_eq!(check.matches(Some(0.0)), Match::Yes);
+    assert_eq!(check.matches(None), Match::Unavailable);
+    let text = toml::to_string(&check).unwrap();
+    assert!(text.contains("field = \"hit_enemy_recently\""));
+    assert_eq!(toml::from_str::<Condition>(&text).unwrap(), check);
+    check.value = 2;
+    assert_eq!(check.validate().unwrap_err().0, RuleField::Value);
+    check.value = 1;
+    check.evaluator = Evaluator::AtLeast;
+    assert_eq!(check.validate().unwrap_err().0, RuleField::Evaluator);
+}
+
+#[test]
 fn darkness_conditions_round_trip_and_fail_closed_when_unavailable() {
     let condition = Condition {
         field: Field::Darkness,

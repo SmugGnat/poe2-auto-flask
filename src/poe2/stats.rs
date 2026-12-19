@@ -139,6 +139,32 @@ pub(crate) fn read(process: &Process, probe: &Probe) -> io::Result<ResourceStats
     Ok(resource_counters(&read_tables(process, probe)?, ids))
 }
 
+pub(crate) fn hit_enemy_recently(process: &Process, probe: &Probe) -> io::Result<Option<bool>> {
+    let key = probe.data.hit_enemy_recently(process, probe.local_player)?;
+    // Only the runtime table can confirm an explicit No. An item modifier
+    // or a provider's default zero cannot establish the player's last hit.
+    let [_, runtime] = read_tables(process, probe)?;
+    runtime_flag(&runtime, key)
+}
+
+fn runtime_flag(entries: &[u8], key: u32) -> io::Result<Option<bool>> {
+    let mut values = [None];
+    merge_skill_stats(
+        &mut values,
+        &[key],
+        entries,
+        OVERRIDE_STRIDE,
+        OVERRIDE_VALUE,
+        |_| Ok(true),
+    )?;
+    match values[0] {
+        Some(0) => Ok(Some(false)),
+        Some(1) => Ok(Some(true)),
+        None => Ok(None),
+        _ => Err(invalid("PoE2 runtime flag is not a boolean")),
+    }
+}
+
 fn resource_counters(tables: &[Vec<u8>; 2], ids: [u32; 7]) -> ResourceStats {
     let mut stats = [None; 7];
     for entries in tables {
@@ -361,6 +387,22 @@ mod tests {
         .is_err());
         assert!(merge_skill_stats(&mut values, &[1], &[0; 8], 8, 4, |_| Ok(true)).is_err());
         assert!(merge_skill_stats(&mut values, &[1], &record[..7], 8, 4, |_| Ok(true)).is_err());
+    }
+
+    #[test]
+    fn runtime_flags_require_a_unique_explicit_boolean_in_a_valid_table() {
+        let record = |key: u32, value: i32| [key.to_le_bytes(), value.to_le_bytes()].concat();
+        let mut table = [record(3, 20), record(7, 0), record(9, 1)].concat();
+        assert_eq!(runtime_flag(&table, 7).unwrap(), Some(false));
+        assert_eq!(runtime_flag(&table, 9).unwrap(), Some(true));
+        assert_eq!(runtime_flag(&table, 4).unwrap(), None);
+        assert_eq!(runtime_flag(&[], 7).unwrap(), None);
+        assert!(runtime_flag(&table, 3).is_err());
+        assert!(runtime_flag(&record(7, -1), 7).is_err());
+        table.extend(record(9, 0));
+        assert!(runtime_flag(&table, 9).is_err());
+        table.pop();
+        assert!(runtime_flag(&table, 9).is_err());
     }
 
     #[test]

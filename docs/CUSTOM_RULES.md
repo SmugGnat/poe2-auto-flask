@@ -115,6 +115,18 @@ can still satisfy Any.
   Rage use **Buff → Stacks**.
 - Area accepts a name, internal ID, Combat Area, Hideout or Town.
 
+## Recent Actions
+
+In PoE2, choose **Recent Actions → Hit an Enemy**. **Yes** matches when
+you hit an enemy in the past four seconds. **No** matches when the game
+reports that you haven't. If the game omits this information, Dry Run
+shows **N/A** and neither choice matches.
+
+To refresh the conditional minion damage bonus with Engage, use an **All**
+group with **Hit an Enemy → No** and **Nearby Enemies ≥ 1**. Choose
+**Cast Skill → Engage** and test with Dry Run. The check covers any hit
+credited to you. Pressing the key alone doesn't count.
+
 ## Skills and counters
 
 **Present** checks whether the character has the skill. **Ready** checks

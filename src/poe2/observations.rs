@@ -18,6 +18,7 @@ pub(crate) struct Observations {
     pub(crate) hotbar: Option<Option<poe2::hotbar::Hotbar>>,
     pub(crate) stats: Option<Option<poe2::stats::ResourceStats>>,
     darkness: Option<Result<poe2::stats::Darkness, String>>,
+    hit_enemy_recently: Option<Option<bool>>,
     pub(crate) requirements:
         BTreeMap<String, Result<poe2::requirements::SkillRequirements, String>>,
     pub(crate) ammo: Option<Option<poe2::ammo::Ammunition>>,
@@ -32,6 +33,7 @@ impl Observations {
     /// Effects and resource stats retain the validated preflight snapshot.
     pub(crate) fn refresh_action(&mut self) {
         self.ward = None;
+        self.hit_enemy_recently = None;
         self.hotbar = None;
         self.skills = None;
         self.requirements.clear();
@@ -366,6 +368,18 @@ impl Observations {
         })
     }
 
+    pub(crate) fn hit_enemy_recently(
+        &mut self,
+        process: &Process,
+        session: &mut GameSession,
+    ) -> Option<bool> {
+        *self.hit_enemy_recently.get_or_insert_with(|| {
+            poe2::stats::hit_enemy_recently(process, session.poe2_probe().ok()?)
+                .ok()
+                .flatten()
+        })
+    }
+
     pub(crate) fn stacks(
         &mut self,
         process: &Process,
@@ -470,5 +484,22 @@ impl Observations {
                 SkillReadiness::NotUsable
             },
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn final_dispatch_discards_both_cached_recent_hits_and_failed_reads() {
+        for reading in [Some(true), Some(false), None] {
+            let mut observations = Observations {
+                hit_enemy_recently: Some(reading),
+                ..Default::default()
+            };
+            observations.refresh_action();
+            assert_eq!(observations.hit_enemy_recently, None);
+        }
     }
 }

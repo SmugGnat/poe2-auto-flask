@@ -1306,6 +1306,7 @@ export struct RulePanel {
     wide-mode: bool,
     comparison: int,
     boolean-field: bool,
+    recent-action: bool,
     positive-label: string,
     negative-label: string,
     area-type: bool,
@@ -2387,23 +2388,26 @@ if root.editing-rule: VerticalBox {
                                 accessibility-name: "Condition";
                                 selected(value) => { root.rule-select("field", value); }
                             }
-                            if !root.rule-panel.input-condition && root.rule-panel.modes.length > 1: SelectField {
+                            if !root.rule-panel.input-condition && root.rule-panel.modes.length > 0: SelectField {
                                 width: root.rule-panel.kind <= 2 ? 96px : root.rule-panel.wide-mode ? 146px : 114px;
                                 min-popup-width: 125px;
                                 viewport-height: root.height;
                                 viewport-width: root.width;
                                 entries: root.rule-panel.modes;
+                                entry-hints: root.rule-panel.recent-action ? ["Checks whether you hit an enemy in the past 4 seconds."] : [];
                                 current-index: root.rule-panel.mode;
-                                accessibility-name: "Condition Mode";
+                                accessibility-name: root.rule-panel.recent-action ? "Recent Action" : "Condition Mode";
                                 selected(value) => { root.rule-select("mode", value); }
                             }
-                            if !root.rule-panel.boolean-field: SelectField {
-                                width: 46px;
+                            if !root.rule-panel.boolean-field || root.rule-panel.recent-action: SelectField {
+                                width: root.rule-panel.recent-action ? 72px : 46px;
                                 min-popup-width: 80px;
                                 viewport-height: root.height;
                                 viewport-width: root.width;
-                                entries: ["=", "≠", ">", "≥", "<", "≤"];
-                                entry-hints: ["Equal to", "Not equal to", "Greater than",
+                                entries: root.rule-panel.recent-action ?
+                                    [root.rule-panel.positive-label, root.rule-panel.negative-label] :
+                                    ["=", "≠", ">", "≥", "<", "≤"];
+                                entry-hints: root.rule-panel.recent-action ? [] : ["Equal to", "Not equal to", "Greater than",
                                     "Greater than or equal to", "Less than", "Less than or equal to"];
                                 current-index: root.rule-panel.comparison;
                                 accessibility-name: "Evaluator";
@@ -2473,7 +2477,7 @@ if root.editing-rule: VerticalBox {
                             font-size: 11px;
                             wrap: word-wrap;
                         }
-                        if !root.rule-panel.input-condition && (root.rule-panel.boolean-field || root.rule-panel.id-kind > 0): HorizontalLayout {
+                        if !root.rule-panel.input-condition && !root.rule-panel.recent-action && (root.rule-panel.boolean-field || root.rule-panel.id-kind > 0): HorizontalLayout {
                             spacing: 6px;
                             cross-axis-alignment: center;
                             if root.rule-panel.id-kind == 1 || root.rule-panel.id-kind == 2 || root.rule-panel.id-kind == 3: CatalogField {

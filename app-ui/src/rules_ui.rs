@@ -99,7 +99,13 @@ impl Kind {
     }
 }
 
-const KINDS: [Kind; 14] = [
+const RECENT_ACTIONS: Kind = Kind {
+    label: "Recent Actions",
+    fields: &[Field::HitEnemyRecently],
+    modes: &["Hit an Enemy"],
+};
+
+const KINDS: [Kind; 15] = [
     Kind {
         label: "Life",
         fields: &[Field::LifePercent, Field::Life],
@@ -130,6 +136,7 @@ const KINDS: [Kind; 14] = [
         fields: &[Field::Darkness],
         modes: &[],
     },
+    RECENT_ACTIONS,
     Kind {
         label: "Buff",
         fields: &[
@@ -593,6 +600,7 @@ fn evaluator_index(condition: &Condition) -> usize {
 
 fn boolean_labels(field: Field) -> (&'static str, &'static str) {
     match field {
+        field if RECENT_ACTIONS.fields.contains(&field) => ("Yes", "No"),
         Field::Input => ("Matched", "Not Matched"),
         Field::SkillReady => ("Ready", "Not Ready"),
         Field::AreaName | Field::AreaType => ("Is", "Is Not"),
@@ -624,7 +632,9 @@ fn condition_label(ui: &AppWindow, game: Game, condition: &Condition) -> String 
     } else {
         id.into()
     };
-    let qualifier = if id.is_empty() {
+    let qualifier = if RECENT_ACTIONS.fields.contains(&condition.field) {
+        format!(" · {}", kind.mode_label(game, mode))
+    } else if id.is_empty() {
         String::new()
     } else {
         format!(" · {id}")
@@ -845,8 +855,11 @@ fn render(editor: &Editor, ui: &AppWindow) {
                     number(input.duration_ms)
                 });
             }
-            panel.wide_mode = field.is_skill() || (editor.game == Game::Poe2 && field.is_buff());
             panel.boolean_field = field.is_boolean();
+            panel.recent_action = RECENT_ACTIONS.fields.contains(&field);
+            panel.wide_mode = panel.recent_action
+                || field.is_skill()
+                || (editor.game == Game::Poe2 && field.is_buff());
             let (positive, negative) = boolean_labels(field);
             panel.positive_label = positive.into();
             panel.negative_label = negative.into();

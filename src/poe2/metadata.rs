@@ -30,6 +30,7 @@ enum Stat {
     Darkness,
     MaximumDarkness,
     AtMaximumDarkness,
+    HitEnemyRecently,
     ComboSkill,
     RequiredCombo,
     RequirementDifficulty,
@@ -48,7 +49,7 @@ enum Stat {
     CommandTargetsAlly,
 }
 
-const STAT_DEFINITIONS: [(Stat, &str); 26] = [
+const STAT_DEFINITIONS: [(Stat, &str); 27] = [
     (Stat::EnduranceCharges, "current_endurance_charges"),
     (Stat::FrenzyCharges, "current_frenzy_charges"),
     (Stat::PowerCharges, "current_power_charges"),
@@ -59,6 +60,7 @@ const STAT_DEFINITIONS: [(Stat, &str); 26] = [
     (Stat::Darkness, "current_darkness"),
     (Stat::MaximumDarkness, "virtual_maximum_darkness"),
     (Stat::AtMaximumDarkness, "is_at_maximum_darkness"),
+    (Stat::HitEnemyRecently, "have_hit_an_enemy_recently"),
     (Stat::ComboSkill, "virtual_skill_is_combo_stacking"),
     (
         Stat::RequiredCombo,
@@ -446,6 +448,11 @@ impl Metadata {
 
     pub(super) fn darkness(&self, process: &Process, player: usize) -> io::Result<[u32; 3]> {
         self.stat_group(process, player, DARKNESS_STATS)
+    }
+
+    pub(super) fn hit_enemy_recently(&self, process: &Process, player: usize) -> io::Result<u32> {
+        let [key] = self.stat_group(process, player, [Stat::HitEnemyRecently])?;
+        Ok(key)
     }
 
     pub(super) fn requirements(&self, process: &Process, player: usize) -> io::Result<[u32; 4]> {
