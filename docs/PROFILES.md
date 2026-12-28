@@ -37,7 +37,9 @@ molten_shell_expanded = false
 - Omit `ui.scale_percent` for System or choose 100, 125, 150, 170, 175 or
   200. Scaling applies at startup.
 - Store normal physical geometry in optional `ui.window`. Omit coordinates
-  if unavailable. Skill sections default to expanded.
+  if unavailable. Skill sections default to expanded. The Life and Mana
+  cards start collapsed. Their headers save `ui.life_expanded` and
+  `ui.mana_expanded` immediately for both games.
 
 ## Profile files
 
@@ -68,6 +70,43 @@ digits, hyphens and underscores. Rename changes only the display name.
 Reject nondefault PoE1 settings on PoE2 profiles. See [PoE1](POE1_SUPPORT.md)
 and [PoE2](POE2_SUPPORT.md) for game settings. [config.example.toml](../config.example.toml)
 illustrates the legacy format.
+
+## Advanced recovery
+
+On **Flasks**, click the Life or Mana header to show more settings. The
+switch at the right enables the preset. Advanced settings start off for
+both games, including profiles created before these options were added.
+Each resource uses its own timers and its unreserved maximum.
+
+| Option | Allowed values | Behaviour |
+| --- | --- | --- |
+| Random Threshold | 1–99% | Pick a threshold when automation starts and after each successful input for this resource. The card shows the current value for the matching active profile while there are no unsaved changes. Switching this off restores the saved fixed threshold. |
+| Reaction Delay | 0–10,000 ms | Pick one delay when the resource first reaches the threshold. Recovery above it or a pause cancels the pending reaction. |
+| Repeat Interval | 100–300,000 ms | Pick a minimum wait after each successful use. Elapsed time alone cannot trigger another flask. |
+| Critical Life | 1–99% | At or below this value, skip the normal threshold and reaction delay. The first critical use can bypass the configured repeat interval. Life must rise above the critical value before another early use. |
+
+Equal endpoints give a fixed value. The minimum cannot exceed the maximum.
+The engine checks these conditions about every 100 ms. Reaction and repeat
+timers can overlap. Input still requires a valid flask, charges, fresh
+checks and the game's settling guard. See [PoE1](POE1_SUPPORT.md#selection-recovery-and-charge-costs)
+and [PoE2](POE2_SUPPORT.md#resources-and-recovery) for active effects.
+
+For example, this Life preset normally waits 100–300 ms after reaching its
+chosen threshold. At 25% Life it can act immediately if the guard allows it.
+
+```toml
+[health]
+enabled = true
+threshold_percent = 60.0
+random_threshold = { enabled = true, min = 40.0, max = 60.0 }
+reaction_delay = { enabled = true, min_ms = 100, max_ms = 300 }
+repeat_interval = { enabled = true, min_ms = 1000, max_ms = 1500 }
+critical_enabled = true
+critical_percent = 25.0
+```
+
+The same range fields work under `[mana]`. Only Life supports a critical
+trigger. The sampled thresholds and running timers stay in memory.
 
 ## Rule persistence contract
 

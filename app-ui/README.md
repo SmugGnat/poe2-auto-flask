@@ -69,6 +69,16 @@ switching with invalid or unsaved changes. Create activates the new profile.
 Duplicate keeps the current selection. Confirm Reset inline and protect the
 last profile per game. Place creation above the list.
 
+The Flasks page uses independent Life and Mana cards for both games. Edit
+the fixed threshold from the header or expand the card for random thresholds,
+reaction delay and repeat interval. Enabling an option reveals its values
+between the label and switch on the same row. Critical Life has a single
+threshold with a short explanation below it. Recovery switches match the
+Rules page styling and support Tab navigation and Space or Enter to toggle.
+Random Threshold replaces the fixed field with a range and can show the
+current sample for the active saved profile. Card folds are stored immediately
+in `settings.toml`. Use Save or Discard for recovery settings.
+
 Capture the current utility draft before switching to another flask.
 Hide Skills navigation for PoE2. PoE1 lists alphabetical presets detected
 during visible Skills telemetry, including disabled and cooling-down skills.

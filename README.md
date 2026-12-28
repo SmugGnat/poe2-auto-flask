@@ -7,7 +7,8 @@ your character from a desktop UI.
 
 ## Features
 
-- Automatic Life and Mana flasks with adjustable thresholds.
+- Life and Mana flasks with fixed or randomized thresholds, optional
+  reaction delays, repeat intervals and Critical Life recovery.
 - Utility and unique flask options, plus ready-made skill settings for PoE1.
 - Custom skill, flask and input rules based on resources, buffs, nearby enemies,
   movement, held/pressed keys and more, with options suited to each game.
@@ -51,7 +52,8 @@ Use `--game poe2` for Path of Exile 2. The same options are available on Windows
 
 1. Start your game and open PoE Auto Flask.
 2. Select or create a profile on the **Profiles** page.
-3. On **Flasks**, enable the options you want and adjust their conditions.
+3. On **Flasks**, edit the fixed percentages or click **Life** or **Mana**
+   to expand [advanced recovery options](docs/PROFILES.md#advanced-recovery).
 4. Use **Skills** for PoE1 presets, or **Rules** to create your own automation
    for either game. Check that skill keybinds match your in-game bindings.
 5. Click **Save**, return to the game and press **F11** to enable automation.

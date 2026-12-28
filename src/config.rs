@@ -15,11 +15,28 @@ const DEFAULT_CONFIG_TEXT: &str = include_str!("../config.example.toml");
 const CONFIG_PATH_ENV: &str = "POE2_AUTO_FLASK_CONFIG";
 const PROFILE_ROOT_ENV: &str = "POE2_AUTO_FLASK_PROFILE_DIR";
 
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PercentRange {
+    pub enabled: bool,
+    pub min: f32,
+    pub max: f32,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TimeRange {
+    pub enabled: bool,
+    pub min_ms: u32,
+    pub max_ms: u32,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Config {
     pub general: GeneralConfig,
     pub health: FlaskConfig,
+    #[serde(deserialize_with = "FlaskConfig::deserialize_mana")]
     pub mana: FlaskConfig,
     pub poe1: Poe1Config,
     #[serde(skip_serializing_if = "RuleSettings::is_default")]
@@ -32,11 +49,16 @@ pub struct GeneralConfig {
     pub enable_in_hideout: bool,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct FlaskConfig {
     pub enabled: bool,
     pub threshold_percent: f32,
+    pub random_threshold: PercentRange,
+    pub reaction_delay: TimeRange,
+    pub repeat_interval: TimeRange,
+    pub critical_enabled: bool,
+    pub critical_percent: f32,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -74,10 +96,13 @@ impl Default for Config {
             health: FlaskConfig {
                 enabled: true,
                 threshold_percent: 60.0,
+                ..FlaskConfig::default()
             },
             mana: FlaskConfig {
                 enabled: true,
                 threshold_percent: 30.0,
+                random_threshold: mana_range(),
+                ..FlaskConfig::default()
             },
             poe1: Poe1Config::default(),
             custom_rules: RuleSettings::default(),
@@ -90,7 +115,53 @@ impl Default for FlaskConfig {
         Self {
             enabled: false,
             threshold_percent: 50.0,
+            random_threshold: PercentRange {
+                enabled: false,
+                min: 40.0,
+                max: 60.0,
+            },
+            reaction_delay: TimeRange {
+                enabled: false,
+                min_ms: 100,
+                max_ms: 300,
+            },
+            repeat_interval: TimeRange {
+                enabled: false,
+                min_ms: 1000,
+                max_ms: 1500,
+            },
+            critical_enabled: false,
+            critical_percent: 25.0,
         }
+    }
+}
+
+fn mana_range() -> PercentRange {
+    PercentRange {
+        enabled: false,
+        min: 20.0,
+        max: 30.0,
+    }
+}
+
+impl FlaskConfig {
+    // Existing profiles have a [mana] table but no range. Its suggested
+    // endpoints differ from the Life defaults only when the field is absent.
+    pub(crate) fn deserialize_mana<'de, D: serde::Deserializer<'de>>(
+        deserializer: D,
+    ) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        struct Mana {
+            #[serde(default = "mana_range")]
+            random_threshold: PercentRange,
+            #[serde(flatten)]
+            rest: FlaskConfig,
+        }
+        let mana = Mana::deserialize(deserializer)?;
+        Ok(Self {
+            random_threshold: mana.random_threshold,
+            ..mana.rest
+        })
     }
 }
 
@@ -124,6 +195,9 @@ impl Config {
     pub fn validate(&self, game: Game) -> io::Result<()> {
         validate_flask("health", &self.health)?;
         validate_flask("mana", &self.mana)?;
+        if self.mana.critical_enabled {
+            return Err(invalid("Critical Life is available only for Life flasks"));
+        }
         self.poe1.validate()?;
         self.custom_rules
             .validate(game, None, &self.poe1.skills.enabled_bindings()?)?;
@@ -386,7 +460,12 @@ fn create_default_config(path: &Path) -> io::Result<()> {
 }
 
 pub(crate) fn flask_summary(label: &str, flask: &FlaskConfig) -> String {
-    if flask.enabled {
+    if flask.enabled && flask.random_threshold.enabled {
+        format!(
+            "{label} <= {}–{}%",
+            flask.random_threshold.min, flask.random_threshold.max
+        )
+    } else if flask.enabled {
         format!("{label} <= {:.1}%", flask.threshold_percent)
     } else {
         format!("{label} OFF")
@@ -394,10 +473,55 @@ pub(crate) fn flask_summary(label: &str, flask: &FlaskConfig) -> String {
 }
 
 fn validate_flask(name: &str, flask: &FlaskConfig) -> io::Result<()> {
-    if !(1.0..=99.0).contains(&flask.threshold_percent) {
+    if !valid_percent(flask.threshold_percent) {
         return Err(invalid(format!(
             "{name}.threshold_percent must be between 1 and 99"
         )));
+    }
+    let range = flask.random_threshold;
+    validate_percent_range(&format!("{name}.random_threshold"), range.min, range.max)?;
+    if !valid_percent(flask.critical_percent) {
+        return Err(invalid(format!(
+            "{name}.critical_percent must be finite and between 1 and 99"
+        )));
+    }
+    validate_time_range(
+        &format!("{name}.reaction_delay"),
+        flask.reaction_delay,
+        0,
+        10_000,
+    )?;
+    validate_time_range(
+        &format!("{name}.repeat_interval"),
+        flask.repeat_interval,
+        100,
+        300_000,
+    )?;
+    Ok(())
+}
+
+fn valid_percent(value: f32) -> bool {
+    value.is_finite() && (1.0..=99.0).contains(&value)
+}
+fn validate_percent_range(name: &str, min: f32, max: f32) -> io::Result<()> {
+    if !valid_percent(min) || !valid_percent(max) {
+        return Err(invalid(format!(
+            "{name} endpoints must be finite and between 1 and 99"
+        )));
+    }
+    if min > max {
+        return Err(invalid(format!("{name}.min must not exceed max")));
+    }
+    Ok(())
+}
+fn validate_time_range(name: &str, range: TimeRange, min: u32, max: u32) -> io::Result<()> {
+    if range.min_ms < min || range.max_ms > max {
+        return Err(invalid(format!(
+            "{name} must be between {min} and {max} ms"
+        )));
+    }
+    if range.min_ms > range.max_ms {
+        return Err(invalid(format!("{name}.min_ms must not exceed max_ms")));
     }
     Ok(())
 }

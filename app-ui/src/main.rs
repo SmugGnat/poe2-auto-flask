@@ -36,7 +36,7 @@ mod rules_ui;
 mod skill_names;
 mod tray;
 
-use config::Config;
+use config::{Config, FlaskConfig, PercentRange, TimeRange};
 use game::Game;
 use input::AutomationKey;
 use poe1::config::{skill_binding, MinimumRarity, NearbyRule, UniqueConditions};
@@ -414,6 +414,8 @@ impl Editor {
             return;
         }
         let Some(state) = self.backend_status.clone() else {
+            ui.set_life_sampled_threshold(SharedString::default());
+            ui.set_mana_sampled_threshold(SharedString::default());
             return;
         };
         if let Some(game) = state.game {
@@ -428,6 +430,7 @@ impl Editor {
                 }
             }
         }
+        self.update_recovery_samples(ui, &state);
         let waiting = state.reason.starts_with("WAITING");
         let connected = state.connection == Connection::Connected;
         let game_name = match state.game.unwrap_or(self.game) {
@@ -554,6 +557,32 @@ impl Editor {
         ui.set_backend_automation_detail(status_tooltip(&automation_detail));
     }
 
+    #[cfg(any(windows, test))]
+    fn update_recovery_samples(&self, ui: &AppWindow, state: &BackendStatus) {
+        let matches_editor = state.connection == Connection::Connected
+            && state.enabled
+            && state.game == Some(self.game)
+            && state.config_error.is_none()
+            && state.read_failure.is_none()
+            && state.applied.as_ref().is_some_and(|applied| {
+                applied.profile_id.as_deref() == Some(self.edit.info.id.as_str())
+                    && applied.config == self.saved_config
+            });
+        let [life, mana] = state.recovery_thresholds;
+        let sample_text = |value: Option<f32>, flask: &FlaskConfig| {
+            value
+                .filter(|value| {
+                    matches_editor
+                        && flask.enabled
+                        && flask.random_threshold.enabled
+                        && (1.0..=99.0).contains(value)
+                })
+                .map_or_else(SharedString::default, |value| value.to_string().into())
+        };
+        ui.set_life_sampled_threshold(sample_text(life, &self.saved_config.health));
+        ui.set_mana_sampled_threshold(sample_text(mana, &self.saved_config.mana));
+    }
+
     fn update_ui(&mut self, ui: &AppWindow) {
         ui.set_app_version(poe2_auto_flask::VERSION.into());
         ui.set_profile_rename_open(false);
@@ -599,8 +628,14 @@ impl Editor {
         ui.set_hideout(c.general.enable_in_hideout);
         ui.set_life_enabled(c.health.enabled);
         ui.set_life_threshold(c.health.threshold_percent.to_string().into());
+        ui.set_life_advanced(recovery_advanced(c.health));
+        ui.set_life_expanded(self.store.settings().ui.life_expanded);
+        ui.set_life_sampled_threshold(SharedString::default());
         ui.set_mana_enabled(c.mana.enabled);
         ui.set_mana_threshold(c.mana.threshold_percent.to_string().into());
+        ui.set_mana_advanced(recovery_advanced(c.mana));
+        ui.set_mana_expanded(self.store.settings().ui.mana_expanded);
+        ui.set_mana_sampled_threshold(SharedString::default());
         ui.set_hide_on_close(self.store.settings().ui.hide_to_tray_on_close);
         let scale_index = UI_SCALE_OPTIONS
             .iter()
@@ -730,14 +765,28 @@ impl Editor {
 
     fn collect_draft(&self, ui: &AppWindow) -> io::Result<Config> {
         let mut c = self.edit.config.clone();
-        c.health.enabled = ui.get_life_enabled();
+        let life_options = ui.get_life_advanced();
+        apply_recovery_config(
+            &mut c.health,
+            "Life",
+            ui.get_life_enabled(),
+            &ui.get_life_threshold(),
+            &life_options,
+        )?;
         if c.health.enabled {
-            c.health.threshold_percent = parse_percent(&ui.get_life_threshold(), "Life")?;
+            c.health.critical_enabled = life_options.critical_enabled;
+            if life_options.critical_enabled {
+                c.health.critical_percent =
+                    parse_percent(&life_options.critical_percent, "Critical Life")?;
+            }
         }
-        c.mana.enabled = ui.get_mana_enabled();
-        if c.mana.enabled {
-            c.mana.threshold_percent = parse_percent(&ui.get_mana_threshold(), "Mana")?;
-        }
+        apply_recovery_config(
+            &mut c.mana,
+            "Mana",
+            ui.get_mana_enabled(),
+            &ui.get_mana_threshold(),
+            &ui.get_mana_advanced(),
+        )?;
         c.general.enable_in_hideout = ui.get_hideout();
         if self.game == Game::Poe1 {
             apply_selected_utility(&mut c, self.utility, ui)?;
@@ -1157,6 +1206,97 @@ fn rarity_index(value: MinimumRarity) -> i32 {
         MinimumRarity::Unique => 3,
     }
 }
+fn recovery_advanced(flask: FlaskConfig) -> RecoveryAdvanced {
+    RecoveryAdvanced {
+        random_enabled: flask.random_threshold.enabled,
+        random_min: flask.random_threshold.min.to_string().into(),
+        random_max: flask.random_threshold.max.to_string().into(),
+        delay_enabled: flask.reaction_delay.enabled,
+        delay_min: flask.reaction_delay.min_ms.to_string().into(),
+        delay_max: flask.reaction_delay.max_ms.to_string().into(),
+        repeat_enabled: flask.repeat_interval.enabled,
+        repeat_min: flask.repeat_interval.min_ms.to_string().into(),
+        repeat_max: flask.repeat_interval.max_ms.to_string().into(),
+        critical_enabled: flask.critical_enabled,
+        critical_percent: flask.critical_percent.to_string().into(),
+    }
+}
+
+fn apply_recovery_config(
+    flask: &mut FlaskConfig,
+    label: &str,
+    enabled: bool,
+    fixed_threshold: &str,
+    options: &RecoveryAdvanced,
+) -> io::Result<()> {
+    flask.enabled = enabled;
+    if !enabled {
+        return Ok(());
+    }
+    flask.random_threshold.enabled = options.random_enabled;
+    if options.random_enabled {
+        let min = parse_percent(&options.random_min, &format!("{label} random minimum"))?;
+        let max = parse_percent(&options.random_max, &format!("{label} random maximum"))?;
+        validate_range_order(min, max, &format!("{label} Random Threshold"))?;
+        flask.random_threshold = PercentRange {
+            enabled: true,
+            min,
+            max,
+        };
+    } else {
+        flask.threshold_percent = parse_percent(fixed_threshold, label)?;
+    }
+    flask.reaction_delay.enabled = options.delay_enabled;
+    if options.delay_enabled {
+        flask.reaction_delay = parse_recovery_time(
+            &options.delay_min,
+            &options.delay_max,
+            &format!("{label} Reaction Delay"),
+            0,
+            10_000,
+        )?;
+    }
+    flask.repeat_interval.enabled = options.repeat_enabled;
+    if options.repeat_enabled {
+        flask.repeat_interval = parse_recovery_time(
+            &options.repeat_min,
+            &options.repeat_max,
+            &format!("{label} Repeat Interval"),
+            100,
+            300_000,
+        )?;
+    }
+    Ok(())
+}
+
+fn parse_recovery_time(
+    minimum: &str,
+    maximum: &str,
+    name: &str,
+    floor: u32,
+    ceiling: u32,
+) -> io::Result<TimeRange> {
+    let min_ms = parse_integer(minimum, &format!("{name} minimum"), floor, ceiling)?;
+    let max_ms = parse_integer(maximum, &format!("{name} maximum"), floor, ceiling)?;
+    validate_range_order(min_ms, max_ms, name)?;
+    Ok(TimeRange {
+        enabled: true,
+        min_ms,
+        max_ms,
+    })
+}
+
+fn validate_range_order<T: PartialOrd>(minimum: T, maximum: T, name: &str) -> io::Result<()> {
+    if minimum <= maximum {
+        Ok(())
+    } else {
+        Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("{name} minimum must be at most its maximum"),
+        ))
+    }
+}
+
 fn parse_percent(text: &str, label: &str) -> io::Result<f32> {
     let value: f32 = text.trim().replace(',', ".").parse().map_err(|_| {
         io::Error::new(
@@ -1357,6 +1497,35 @@ fn bind_profile_editor(window: &AppWindow, editor: &Rc<RefCell<Editor>>) {
                     status(&ui, "Saved");
                 }
                 Err(error) => status_error(&ui, format!("UI scale could not be saved: {error}")),
+            }
+        });
+    }
+    {
+        let state = editor.clone();
+        let weak = window.as_weak();
+        window.on_save_recovery_sections(move || {
+            let Some(ui) = weak.upgrade() else {
+                return;
+            };
+            let mut editor = state.borrow_mut();
+            let previous = &editor.store.settings().ui;
+            let mut settings = previous.clone();
+            settings.life_expanded = ui.get_life_expanded();
+            settings.mana_expanded = ui.get_mana_expanded();
+            if settings == *previous {
+                return;
+            }
+            let (life, mana) = (previous.life_expanded, previous.mana_expanded);
+            match editor.store.save_ui_settings(settings) {
+                Ok(()) => {
+                    editor.observed_disk.settings =
+                        disk_file_state(&editor.store.root().join("settings.toml"));
+                }
+                Err(error) => {
+                    ui.set_life_expanded(life);
+                    ui.set_mana_expanded(mana);
+                    status_error(&ui, format!("Recovery layout: {error}"));
+                }
             }
         });
     }

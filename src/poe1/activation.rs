@@ -6,28 +6,26 @@
 use std::time::{Duration, Instant};
 
 use crate::game_state::LiveVitals;
+use crate::recovery::RecoveryAttempt;
 
 use super::buffs::EffectsSnapshot;
 use super::flasks::{FlaskSnapshot, FLASK_SLOT_COUNT};
 use super::types::{FlaskType, UniqueFlask};
 
 pub const SETTLING_GUARD: Duration = Duration::from_millis(350);
-pub const RECOVERY_SETTLING_GUARD: Duration = Duration::from_millis(100);
+pub use crate::recovery::RECOVERY_SETTLING_GUARD;
 
 #[derive(Debug, Clone, Copy)]
-struct RecoveryAttempt {
+struct PendingRecovery {
     slot: usize,
-    sent_at: Instant,
-    charges_before: i32,
-    resource_before: i32,
-    last_resource: i32,
+    attempt: RecoveryAttempt,
 }
 
 #[derive(Debug, Default)]
 pub struct ActivationGuard {
     last_sent: [Option<(FlaskType, Instant)>; FLASK_SLOT_COUNT],
-    life: Option<RecoveryAttempt>,
-    mana: Option<RecoveryAttempt>,
+    life: Option<PendingRecovery>,
+    mana: Option<PendingRecovery>,
     unique_pending: [Option<i32>; FLASK_SLOT_COUNT],
 }
 
@@ -71,12 +69,9 @@ impl ActivationGuard {
             if let (Some(charges_before), Some(resource_before)) =
                 (charges_before, resource_current(vitals, kind))
             {
-                let attempt = RecoveryAttempt {
+                let attempt = PendingRecovery {
                     slot,
-                    sent_at: now,
-                    charges_before,
-                    resource_before,
-                    last_resource: resource_before,
+                    attempt: RecoveryAttempt::new(now, charges_before, resource_before),
                 };
                 match kind {
                     FlaskType::Life => self.life = Some(attempt),
@@ -156,37 +151,25 @@ impl ActivationGuard {
     }
 
     fn apply_recovery(
-        pending: &mut Option<RecoveryAttempt>,
+        pending: &mut Option<PendingRecovery>,
         kind: FlaskType,
         now: Instant,
         vitals: LiveVitals,
         flasks: &FlaskSnapshot,
         effects: &mut EffectsSnapshot,
     ) {
-        let Some(attempt) = pending.as_mut() else {
+        let Some(previous) = pending.as_mut() else {
             return;
         };
         let resource_now = resource_current(vitals, kind);
-        let charges_now = flasks.slots[attempt.slot]
+        let charges_now = flasks.slots[previous.slot]
             .as_ref()
             .filter(|flask| flask.flask_type == kind)
             .map(|flask| flask.current_charges);
 
-        // The one-tick guard bridges SendInput to the next usable sample.
-        // A decrease in charges confirms consumption even if instant healing
-        // was offset by damage. An increase in the resource confirms recovery.
-        // Fresh damage / mana loss is a separate reason to try again.
-        let response = charges_now.is_some_and(|charges| charges < attempt.charges_before)
-            || resource_now.is_some_and(|value| value > attempt.resource_before);
-        let fresh_loss = resource_now.is_some_and(|value| value < attempt.last_resource);
-        if now.saturating_duration_since(attempt.sent_at) >= RECOVERY_SETTLING_GUARD
-            && (response || fresh_loss)
-        {
+        if previous.attempt.settled(now, charges_now, resource_now) {
             *pending = None;
             return;
-        }
-        if let Some(value) = resource_now {
-            attempt.last_resource = value;
         }
 
         // Any same-type slot blocks the entire type, including other equipped

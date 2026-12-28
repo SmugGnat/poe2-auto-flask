@@ -463,6 +463,7 @@ fn emergency_bypasses_real_gradual_life_recovery_only_below_floor() {
             None,
             &FlaskRotation::default(),
             false,
+            RecoveryDecision::untimed(&config, vitals),
         ),
         None
     );
@@ -533,11 +534,20 @@ fn outstanding_life_input_does_not_suppress_nearby_utility_scanning() {
         time_left: 2.0,
         counter: Default::default(),
     });
+    let recovery = RecoveryDecision::untimed(&config, vitals);
     assert!(!needs_nearby_guarded(
-        &config, vitals, &flasks, &effects, true, true,
+        &config, vitals, &flasks, &effects, true, true, recovery,
     ));
     assert!(needs_nearby_guarded(
-        &config, vitals, &flasks, &effects, true, false,
+        &config, vitals, &flasks, &effects, true, false, recovery,
+    ));
+
+    let waiting = RecoveryDecision {
+        life: false,
+        ..recovery
+    };
+    assert!(needs_nearby_guarded(
+        &config, vitals, &flasks, &effects, true, true, waiting,
     ));
 }
 
@@ -620,7 +630,10 @@ fn writhing_jar_is_opt_in_and_does_not_use_generic_hybrid_recovery() {
         None
     );
     config.poe1.unique.writhing_jar = true;
-    assert!(enabled_demand(&config, vitals));
+    assert!(enabled_demand(
+        &config,
+        RecoveryDecision::untimed(&config, vitals)
+    ));
     assert_eq!(
         choose_action(&config, vitals, &flasks, &effects, true),
         Some(1)
@@ -718,4 +731,81 @@ fn life_recovery_keeps_priority_over_enabled_writhing_jar() {
         choose_action(&config, vitals, &flasks, &effects, true),
         Some(1)
     );
+}
+
+#[test]
+fn recovery_wait_applies_to_duplicate_life_slots_without_blocking_mana() {
+    use crate::config::TimeRange;
+    use crate::recovery::RecoveryTimers;
+    use std::time::{Duration, Instant};
+
+    let (mut config, mut vitals, mut flasks, effects) = setup();
+    let repeat = TimeRange {
+        enabled: true,
+        min_ms: 500,
+        max_ms: 500,
+    };
+    config.health.repeat_interval = repeat;
+    config.mana.repeat_interval = repeat;
+    vitals.mana.as_mut().unwrap().current = 10;
+    flasks.slots[0] = slot(FlaskType::Life, 45, Some(15));
+    flasks.slots[1] = slot(FlaskType::Life, 60, Some(15));
+    flasks.slots[2] = slot(FlaskType::Mana, 45, Some(15));
+    let mut timers = RecoveryTimers::default();
+    let now = Instant::now();
+    let rotation = FlaskRotation::default();
+    let choose = |recovery| {
+        choose_action_rotating_guarded(
+            &config, vitals, &flasks, &effects, true, None, &rotation, true, recovery,
+        )
+    };
+    assert_eq!(choose(timers.update(&config, vitals, now)), Some(1));
+    timers.sent(true, now, false);
+    let waiting = now + Duration::from_millis(100);
+    assert_eq!(choose(timers.update(&config, vitals, waiting)), Some(2));
+    timers.sent(false, waiting, false);
+    let both_waiting = timers.update(&config, vitals, waiting);
+    assert_eq!(choose(both_waiting), None);
+    assert!(!enabled_demand(&config, both_waiting));
+    let life_ready = now + Duration::from_millis(500);
+    assert_eq!(choose(timers.update(&config, vitals, life_ready)), Some(1));
+}
+
+#[test]
+fn critical_above_normal_threshold_still_requires_an_instant_flask_during_active_recovery() {
+    use crate::poe1::buffs::Effect;
+    use crate::recovery::RecoveryTimers;
+    use std::time::Instant;
+
+    let (mut config, mut vitals, mut flasks, mut effects) = setup();
+    config.health.threshold_percent = 35.0;
+    config.health.critical_enabled = true;
+    config.health.critical_percent = 60.0;
+    vitals.health.current = 55;
+    flasks.slots[0] = slot(FlaskType::Life, 45, Some(15));
+    flasks.slots[1] = slot(FlaskType::Life, 45, Some(15));
+    effects.slots_active[0] = true;
+    effects.effects.push(Effect {
+        name: "flask_life".into(),
+        flask_slot: Some(0),
+        buff_type: 4,
+        time_left: 2.0,
+        counter: Default::default(),
+    });
+    let critical = RecoveryTimers::default().update(&config, vitals, Instant::now());
+    assert!(critical.critical);
+    let rotation = FlaskRotation::default();
+    let choose = |flasks: &FlaskSnapshot| {
+        choose_action_rotating_guarded(
+            &config, vitals, flasks, &effects, true, None, &rotation, true, critical,
+        )
+    };
+
+    assert!(enabled_demand(&config, critical));
+    for kind in [RecoveryKind::PartialInstant, RecoveryKind::InstantOnLowLife] {
+        flasks.slots[1].as_mut().unwrap().recovery = kind;
+        assert_eq!(choose(&flasks), None);
+    }
+    flasks.slots[1].as_mut().unwrap().recovery = RecoveryKind::Instant;
+    assert_eq!(choose(&flasks), Some(1));
 }

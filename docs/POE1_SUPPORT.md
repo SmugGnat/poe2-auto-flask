@@ -40,8 +40,10 @@ helper configuration change.
 
 ## Selection, recovery and charge costs
 
-- Life/Mana take priority over utility flasks. A resource action must meet its
-  configured threshold. A CI-like Life pool prevents automatic Life flasks.
+- Eligible Life and Mana actions take priority over utility flasks.
+  [Advanced recovery](PROFILES.md#advanced-recovery) timers apply across
+  duplicate flasks for each resource. Waiting for Life leaves Mana and
+  utilities available. A CI-like Life pool prevents automatic Life flasks.
 - Eligible duplicates rotate by least recently used slot. Initial preference
   is most complete remaining uses, then charges, then lowest slot. Histories
   advance only after successful input and reset on enable/session refresh.
@@ -57,7 +59,9 @@ helper configuration change.
   Conditional instant waits for actual Low Life (at most 50% of total Life).
 - An active same-resource recovery effect normally blocks another flask.
   Only positively identified fully instant Life can bypass an existing
-  gradual Life recovery at **min(25%, half the configured threshold)**.
+  gradual Life recovery at the configured **Critical Life** percentage.
+  With Critical Life off, the cutoff is the smaller of 25% and half the
+  current fixed or sampled Life threshold.
   Pending uncorroborated input still blocks that bypass. Mana has no such
   exception. Partial or unknown recovery cannot justify it.
 

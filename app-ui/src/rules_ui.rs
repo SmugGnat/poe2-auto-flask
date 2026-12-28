@@ -105,7 +105,7 @@ const RECENT_ACTIONS: Kind = Kind {
     modes: &["Hit an Enemy"],
 };
 
-const KINDS: [Kind; 15] = [
+const KINDS: [Kind; 16] = [
     Kind {
         label: "Life",
         fields: &[Field::LifePercent, Field::Life],
@@ -137,6 +137,11 @@ const KINDS: [Kind; 15] = [
         modes: &[],
     },
     RECENT_ACTIONS,
+    Kind {
+        label: "Weapon Set",
+        fields: &[Field::WeaponSet],
+        modes: &[],
+    },
     Kind {
         label: "Buff",
         fields: &[
@@ -856,6 +861,7 @@ fn render(editor: &Editor, ui: &AppWindow) {
                 });
             }
             panel.boolean_field = field.is_boolean();
+            panel.weapon_set = field == Field::WeaponSet;
             panel.recent_action = RECENT_ACTIONS.fields.contains(&field);
             panel.wide_mode = panel.recent_action
                 || field.is_skill()
@@ -1141,7 +1147,7 @@ fn update_field(condition: &mut Condition, field: Field, keep_id: bool) {
         Field::Life | Field::Mana | Field::Shield => 100,
         _ => 1,
     };
-    let evaluator = if field.is_boolean() {
+    let evaluator = if field.is_boolean() || field == Field::WeaponSet {
         Evaluator::Equal
     } else {
         Evaluator::AtLeast
@@ -1584,6 +1590,7 @@ pub(super) fn bind(ui: &AppWindow, editor: &Rc<RefCell<Editor>>) {
         let request = match command.as_str() {
             "test" => Some(InspectionRequest::DryRun),
             "flasks" => Some(InspectionRequest::Flasks),
+            "weapon-sets" => Some(InspectionRequest::WeaponSets),
             "buffs" => Some(InspectionRequest::Buffs),
             "stackable-buffs" => Some(InspectionRequest::StackableBuffs),
             "entity-buffs" => Some(InspectionRequest::EntityBuffs),
@@ -1791,8 +1798,10 @@ fn set_catalog(
         InspectionRequest::AmmoSkills => ui.set_rule_ammo_skills(entries),
         InspectionRequest::GlorySkills => ui.set_rule_glory_skills(entries),
         InspectionRequest::MonsterPowerSkills => ui.set_rule_monster_power_skills(entries),
-        InspectionRequest::DryRun | InspectionRequest::Flasks | InspectionRequest::SkillBinding => {
-        }
+        InspectionRequest::DryRun
+        | InspectionRequest::Flasks
+        | InspectionRequest::WeaponSets
+        | InspectionRequest::SkillBinding => {}
     }
 }
 
@@ -1821,7 +1830,6 @@ fn inspect(ui: &AppWindow, state: &mut Editor, request: InspectionRequest) {
         }];
     }
     let game = state.game;
-    let find_binding = request == InspectionRequest::SkillBinding;
     let preview = state.rule_preview.clone();
     let status = state
         .backend_status
@@ -1849,7 +1857,12 @@ fn inspect(ui: &AppWindow, state: &mut Editor, request: InspectionRequest) {
                 preview.remember(game, InspectionRequest::StackableBuffs, buffs.names(true));
             }
         }
-        if request != InspectionRequest::Flasks && !find_binding {
+        if request == InspectionRequest::WeaponSets {
+            ui.set_rule_third_weapon_set(false);
+        } else if !matches!(
+            request,
+            InspectionRequest::Flasks | InspectionRequest::SkillBinding
+        ) {
             set_catalog(
                 ui,
                 game,
@@ -1925,6 +1938,9 @@ fn show_result(
         }
         Ok(RuleInspection::Skills { observed, hotbar }) => {
             set_catalog(ui, game, request, observed.as_deref(), seen, &hotbar);
+        }
+        Ok(RuleInspection::ThirdWeaponSet(confirmed)) => {
+            ui.set_rule_third_weapon_set(game == Game::Poe2 && confirmed);
         }
         Ok(RuleInspection::Flasks(labels)) => {
             ui.set_rule_flask_slots(labels.map_or_else(|| flask_slots(game), strings));

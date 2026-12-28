@@ -387,6 +387,8 @@ impl RuleRuntime {
                     Ok(Some(RuleDispatch::Flask {
                         slot,
                         kind: flask.flask_type,
+                        sent_at,
+                        vitals,
                     }))
                 } else {
                     if action.kind == ActionKind::Input {
@@ -511,7 +513,7 @@ impl RuleRuntime {
             let weapon_set = match action.kind {
                 ActionKind::Skill => {
                     let probe = fresh.session.poe2_probe()?;
-                    let Some(weapon_set) = poe2::skills::current_weapon_set(process, probe) else {
+                    let Some(weapon_set) = fresh.poe2.weapon_set(process, probe) else {
                         return Ok(None);
                     };
                     Some(weapon_set)
@@ -534,33 +536,36 @@ impl RuleRuntime {
                 }
             }
             let final_vitals = poe2::sample_vitals(process, probe)?;
+            fresh.poe2.refresh_action();
             if final_vitals.health.current <= 0
                 || !bindings.is_current()
-                || weapon_set.is_some_and(|set| {
-                    poe2::skills::current_weapon_set(process, probe) != Some(set)
-                })
+                || weapon_set.is_some_and(|set| fresh.poe2.weapon_set(process, probe) != Some(set))
                 || poe2::hotbar::chat_active(process, probe)?
             {
                 return Ok(None);
             }
             fresh.vitals = final_vitals;
-            fresh.poe2.refresh_action();
             fresh.input = input
                 .as_ref()
                 .and_then(|frame| self.input.as_ref()?.refresh(frame));
             if branch.evaluate(|condition| fresh.read(condition)) != Match::Yes {
                 return Ok(None);
             }
+            let mut flask = None;
             let ready = match action.kind {
                 ActionKind::Skill => {
                     poe2::hotbar::binding_index(keys, action.binding).is_some_and(|index| {
                         fresh.poe2_skill_readiness(&branch.action.skill, Some(index))
                             == Some(SkillReadiness::Usable)
+                            && fresh.poe2_skills().and_then(|skills| skills.weapon_set())
+                                == weapon_set
                     })
                 }
                 ActionKind::Input => true,
                 ActionKind::Flask { slot } => {
-                    flasks.verify(process, fresh.session.poe2_probe()?, slot, final_vitals)?
+                    flask =
+                        flasks.verify(process, fresh.session.poe2_probe()?, slot, final_vitals)?;
+                    flask.is_some()
                 }
             };
             let channelled =
@@ -573,24 +578,22 @@ impl RuleRuntime {
             } else {
                 None
             };
-            Ok((ready && channelled).then_some((weapon_set, position)))
+            Ok((ready && channelled).then_some((weapon_set, position, flask)))
         });
-        if let ActionKind::Flask { slot } = action.kind {
-            if matches!(
-                result,
-                Ok(Dispatch::Sent { .. }) | Err(DispatchError::Input(_))
-            ) {
-                flasks.mark_fired(slot);
-            }
-        }
         if matches!(result, Err(DispatchError::Input(_))) {
+            if let ActionKind::Flask { slot } = action.kind {
+                flasks.mark_input_error(slot);
+            }
             self.last_dispatch.insert(id, Instant::now());
         }
         if let Dispatch::Sent {
             sent_at,
-            validated: ((weapon_set, position), held),
+            validated: ((weapon_set, position, flask), held),
         } = result?
         {
+            if let (ActionKind::Flask { slot }, Some(reading)) = (action.kind, flask) {
+                flasks.mark_fired(slot, sent_at, reading);
+            }
             if let Some(held) = held {
                 self.channel = Some(
                     channel::Channel::new(
@@ -678,8 +681,16 @@ pub(crate) struct Poe2RuleTick<'a> {
 
 pub(crate) enum RuleDispatch {
     Input,
-    Skill { name: String, sent_at: Instant },
-    Flask { slot: usize, kind: FlaskType },
+    Skill {
+        name: String,
+        sent_at: Instant,
+    },
+    Flask {
+        slot: usize,
+        kind: FlaskType,
+        sent_at: Instant,
+        vitals: LiveVitals,
+    },
 }
 
 fn flask_blocker(flasks: &FlaskSnapshot, slot: usize, active: bool) -> Option<&'static str> {
@@ -1230,6 +1241,10 @@ impl<'a> Observation<'a> {
             Field::HitEnemyRecently => {
                 boolean(self.poe2.hit_enemy_recently(self.process, self.session)?)
             }
+            Field::WeaponSet => self
+                .poe2
+                .weapon_set(self.process, self.session.poe2_probe().ok()?)
+                .map(|set| f64::from(set + 1)),
             Field::Darkness => self
                 .poe2
                 .darkness(self.process, self.session)
@@ -1491,6 +1506,7 @@ pub fn check_flask_keys(game: Game, settings: &RuleSettings) -> io::Result<()> {
 pub enum InspectionRequest {
     DryRun,
     SkillBinding,
+    WeaponSets,
     Flasks,
     Buffs,
     StackableBuffs,
@@ -1549,6 +1565,7 @@ pub enum RuleInspection {
         hotbar: Vec<String>,
     },
     Flasks(Option<Vec<String>>),
+    ThirdWeaponSet(bool),
     SkillBinding {
         binding: Option<KeyBinding>,
         channelled: Option<bool>,
@@ -1735,6 +1752,13 @@ pub(crate) fn inspect_with_input(
         .filter(|(_, age)| age.is_zero())
         .map(|(frame, _)| frame.clone());
     match request {
+        InspectionRequest::WeaponSets => {
+            let confirmed = game == Game::Poe2
+                && sample
+                    .poe2_skills()
+                    .is_some_and(poe2::skills::Skills::third_weapon_set_confirmed);
+            return Ok(RuleInspection::ThirdWeaponSet(confirmed));
+        }
         InspectionRequest::SkillBinding => {
             let binding = (|| {
                 if game != Game::Poe2 || branch.action.input || branch.action.flask_slot.is_some() {

@@ -51,4 +51,6 @@ mod poe2;
 #[cfg(windows)]
 mod process;
 #[cfg(windows)]
+mod recovery;
+#[cfg(windows)]
 mod session;

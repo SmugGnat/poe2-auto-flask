@@ -63,12 +63,6 @@ pub struct FlaskChargeCache {
     slots: [Option<CachedChargeComponent>; FLASK_SLOT_COUNT],
 }
 
-impl FlaskChargeCache {
-    pub fn clear(&mut self) {
-        self.slots = [None; FLASK_SLOT_COUNT];
-    }
-}
-
 pub fn resolve_flask_inventory_probe(
     process: &Process,
     vitals: &Probe,

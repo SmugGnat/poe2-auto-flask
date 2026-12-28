@@ -8,7 +8,16 @@ for implementation ownership.
 
 - Life and Mana presets compare the usable pool. Read bindings from the
   selected game input mode. Require a valid slot, sufficient charges, no
-  blocking recovery effect and the one-second slot guard.
+  blocking recovery effect and a settled slot.
+- Presets and **Use Flask** rules share a separate guard for each slot.
+  After a successful input, wait at least 100 ms and check for spent charges,
+  a resource increase or fresh loss of that resource. Unchanged readings keep
+  the slot blocked even after a second. The other slot remains independent.
+  Active effects still block use after the guard clears. A custom-rule input
+  error retains a one-second retry delay because delivery may be partial.
+- [Advanced recovery](PROFILES.md#advanced-recovery) applies independently
+  to Life and Mana. Critical Life cannot bypass an active flask effect or
+  the state-aware guard.
 - Overflow can raise Life, Mana or Shield above maximum. Preserve both
   amounts. Keep identity and sanity checks in place.
 - A verified absent Shield or Ward pool gives 0 points and unavailable
@@ -23,6 +32,11 @@ Support all three weapon sets when unlocked. Resolve variants of one grant
 against the active set. Preserve a skill granted by another set if bound on
 the current bar. Unrelated grants with the same name remain ambiguous.
 Unknown active set blocks both readiness and dispatch.
+
+The [Weapon Set condition](CUSTOM_RULES.md#weapon-set) displays indices 0–2
+as sets 1–3. Read the selector again before dispatch and require the skill
+snapshot to agree. The picker checks live player skill grants for a third
+set when another set is active. Picker history cannot confirm availability.
 
 The character can have triggered or internal skills with no usable binding.
 Before input, verify the saved key still points to the intended skill on the

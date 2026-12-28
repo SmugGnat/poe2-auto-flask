@@ -593,6 +593,263 @@ fn threshold_rejects_non_finite_invalid_and_empty() {
 }
 
 #[test]
+fn recovery_cards_fold_independently_and_save_advanced_drafts_for_both_games() {
+    use i_slint_backend_testing::ElementHandle;
+    use slint::platform::{Key, PointerEventButton, WindowEvent};
+
+    let _slint = init_slint_test();
+    for (game, suffix) in [(Game::Poe1, "poe1"), (Game::Poe2, "poe2")] {
+        let path = env::temp_dir().join(format!(
+            "auto-flask-recovery-{suffix}-{}",
+            std::process::id()
+        ));
+        let missing = path.join("missing.toml");
+        let mut state = Editor::open(path.clone(), &missing).unwrap();
+        state.store.select_game(game).unwrap();
+        state.game = game;
+        state.reload_selected().unwrap();
+        let ui = AppWindow::new().unwrap();
+        ui.window().set_size(PhysicalSize::new(710, 1000));
+        state.update_ui(&ui);
+        let editor = Rc::new(RefCell::new(state));
+        bind_profile_editor(&ui, &editor);
+        ui.show().unwrap();
+
+        let refresh = || i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(16));
+        let control = |label: &str| ElementHandle::find_by_accessible_label(&ui, label).next();
+        let click = |label: &str| {
+            control(label)
+                .unwrap_or_else(|| panic!("Missing recovery control: {label}"))
+                .mock_single_click(PointerEventButton::Left);
+            refresh();
+        };
+        refresh();
+        assert!(!ui.get_life_expanded() && !ui.get_mana_expanded());
+        assert_eq!(ui.get_life_threshold().as_str(), "60");
+        assert_eq!(ui.get_mana_threshold().as_str(), "30");
+        assert!(control("Life threshold").is_some());
+        assert!(control("Mana threshold").is_some());
+        assert!(control("Life Random Threshold").is_none());
+        ui.set_life_threshold("55.5".into());
+        refresh();
+        assert!(ui.get_dirty_settings());
+        ui.invoke_save_settings();
+        assert_eq!(editor.borrow().saved_config.health.threshold_percent, 55.5);
+
+        click("Life options");
+        assert!(ui.get_life_expanded() && !ui.get_mana_expanded());
+        assert!(!ui.get_dirty_settings());
+        ui.window().dispatch_event(WindowEvent::KeyPressed {
+            text: Key::Return.into(),
+        });
+        ui.window().dispatch_event(WindowEvent::KeyReleased {
+            text: Key::Return.into(),
+        });
+        refresh();
+        assert!(!ui.get_life_expanded());
+        click("Mana options");
+        assert!(!ui.get_life_expanded() && ui.get_mana_expanded());
+        assert!(control("Mana Critical Life").is_none());
+        assert!(control("Mana Repeat Interval minimum").is_none());
+        assert!(!ui.get_dirty_settings());
+        click("Life options");
+        assert!(control("Life Reaction Delay minimum").is_none());
+        click("Life Random Threshold");
+        assert!(control("Life Random Threshold minimum").is_some());
+        assert!(control("Life threshold").is_none());
+        click("Life Reaction Delay");
+        click("Life Critical Life");
+        click("Mana Repeat Interval");
+        assert!(ui.get_dirty_settings());
+
+        // At minimum width the revealed fields stay on the switch's row.
+        let assert_inline = |switch: &str, fields: &[&str]| {
+            let toggle = control(switch).unwrap();
+            let center = toggle.absolute_position().y + toggle.size().height / 2.0;
+            let mut previous_right = 0.0;
+            for name in fields {
+                let input = control(name).unwrap();
+                let pos = input.absolute_position();
+                assert!(
+                    (pos.y + input.size().height / 2.0 - center).abs() <= 1.0,
+                    "{name}"
+                );
+                assert!(pos.x >= previous_right, "{name}");
+                previous_right = pos.x + input.size().width;
+            }
+            assert!(previous_right < toggle.absolute_position().x);
+            assert!(toggle.absolute_position().x + toggle.size().width <= 710.0);
+        };
+        for name in [
+            "Life Random Threshold",
+            "Life Reaction Delay",
+            "Mana Repeat Interval",
+        ] {
+            assert_inline(
+                name,
+                &[&format!("{name} minimum"), &format!("{name} maximum")],
+            );
+        }
+        assert_inline("Life Critical Life", &["Critical Life threshold"]);
+
+        let mut life = ui.get_life_advanced();
+        life.random_min = "61.5".into();
+        life.delay_min = "0".into();
+        life.delay_max = "10000".into();
+        life.critical_percent = "21.5".into();
+        ui.set_life_advanced(life.clone());
+        ui.invoke_save_settings();
+        assert!(ui
+            .get_displayed_error()
+            .contains("Random Threshold minimum"));
+        life.random_min = "49,5".into();
+        life.random_max = "49.5".into();
+        ui.set_life_advanced(life);
+        let mut mana = ui.get_mana_advanced();
+        mana.repeat_min = "99".into();
+        ui.set_mana_advanced(mana.clone());
+        ui.invoke_save_settings();
+        assert!(ui
+            .get_displayed_error()
+            .contains("Mana Repeat Interval minimum"));
+        mana.repeat_min = "100".into();
+        mana.repeat_max = "100".into();
+        ui.set_mana_advanced(mana);
+        click("Life options");
+        assert!(control("Life Random Threshold minimum").is_none());
+        assert!(control("Life threshold").is_none());
+        ui.invoke_save_settings();
+        refresh();
+        let saved = editor.borrow().saved_config.clone();
+        assert_eq!(saved.health.threshold_percent, 55.5);
+        assert_eq!(saved.health.random_threshold.min, 49.5);
+        assert_eq!(saved.health.random_threshold.max, 49.5);
+        assert_eq!(saved.health.reaction_delay.max_ms, 10_000);
+        assert_eq!(saved.health.critical_percent, 21.5);
+        assert_eq!(saved.mana.repeat_interval.min_ms, 100);
+        assert!(!ui.get_dirty_settings());
+
+        click("Life options");
+        click("Life Random Threshold");
+        assert_eq!(ui.get_life_threshold().as_str(), "55.5");
+        assert!(control("Life threshold").is_some());
+        let mut life = ui.get_life_advanced();
+        life.random_min = "".into();
+        ui.set_life_advanced(life);
+        assert_eq!(
+            editor
+                .borrow()
+                .snapshot(&ui)
+                .unwrap()
+                .health
+                .random_threshold
+                .min,
+            49.5
+        );
+        ui.invoke_discard_settings();
+        assert_eq!(ui.get_life_advanced().random_min.as_str(), "49.5");
+        assert!(ui.get_life_advanced().random_enabled);
+        click("Life options");
+        assert!(!ui.get_dirty_settings());
+
+        ui.hide().unwrap();
+        let (mut store, _) = ProfileStore::open(path.clone(), &missing).unwrap();
+        store.select_game(game).unwrap();
+        assert!(!store.settings().ui.life_expanded);
+        assert!(store.settings().ui.mana_expanded);
+        assert_eq!(
+            store
+                .profile_for_edit(game, store.active_profile_id())
+                .unwrap()
+                .config,
+            saved,
+        );
+        fs::remove_dir_all(path).unwrap();
+    }
+}
+
+#[test]
+fn sampled_recovery_threshold_requires_matching_applied_settings_and_a_clean_draft() {
+    use i_slint_backend_testing::ElementHandle;
+    use poe2_auto_flask::runtime::AppliedSettings;
+
+    let _slint = init_slint_test();
+    let path = env::temp_dir().join(format!("auto-flask-recovery-sample-{}", std::process::id()));
+    let mut state = Editor::open(path.clone(), &path.join("missing.toml")).unwrap();
+    let id = state.edit.info.id.clone();
+    let mut config = state.saved_config.clone();
+    config.health.random_threshold.enabled = true;
+    state
+        .store
+        .save_profile(state.game, &id, config.clone())
+        .unwrap();
+    state.reload_selected().unwrap();
+    let ui = AppWindow::new().unwrap();
+    state.update_ui(&ui);
+    let editor = Rc::new(RefCell::new(state));
+    bind_profile_editor(&ui, &editor);
+    ui.show().unwrap();
+
+    let mut backend = BackendStatus {
+        connection: Connection::Connected,
+        game: Some(Game::Poe1),
+        enabled: true,
+        focused: false,
+        applied: Some(AppliedSettings {
+            profile_id: Some(id),
+            config,
+            automation_key: "F11".into(),
+        }),
+        recovery_thresholds: [Some(57.25), Some(24.5)],
+        ..BackendStatus::default()
+    };
+    let show_sample = |state: &BackendStatus| {
+        editor.borrow().update_recovery_samples(&ui, state);
+        i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(16));
+    };
+    let sample_visible = || {
+        ElementHandle::find_by_element_id(&ui, "RecoveryCard::sampled-threshold-label")
+            .next()
+            .is_some()
+    };
+    show_sample(&backend);
+    assert!(sample_visible());
+    assert_eq!(ui.get_life_sampled_threshold().as_str(), "57.25");
+    assert!(ui.get_mana_sampled_threshold().is_empty());
+    ui.set_mana_threshold("41".into());
+    show_sample(&backend);
+    assert!(ui.get_dirty_settings());
+    assert!(!sample_visible());
+    ui.invoke_save_settings();
+    show_sample(&backend);
+    assert!(!ui.get_dirty_settings());
+    assert!(!sample_visible());
+    backend
+        .applied
+        .as_mut()
+        .unwrap()
+        .config
+        .mana
+        .threshold_percent = 41.0;
+    show_sample(&backend);
+    assert!(sample_visible());
+    backend.enabled = false;
+    show_sample(&backend);
+    assert!(!sample_visible());
+    backend.enabled = true;
+    backend.game = Some(Game::Poe2);
+    show_sample(&backend);
+    assert!(!sample_visible());
+    backend.game = Some(Game::Poe1);
+    backend.applied.as_mut().unwrap().profile_id = Some("other-profile".into());
+    show_sample(&backend);
+    assert!(!sample_visible());
+
+    ui.hide().unwrap();
+    fs::remove_dir_all(path).unwrap();
+}
+
+#[test]
 fn edits_reveal_save_discard_without_a_refresh_timer_on_every_page() {
     use i_slint_backend_testing::ElementHandle;
     let _slint = init_slint_test();

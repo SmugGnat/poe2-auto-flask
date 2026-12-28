@@ -99,11 +99,18 @@ component SectionCard inherits Rectangle {
 component SwitchControl inherits Rectangle {
     in-out property <bool> checked: false;
     in property <string> accessibility-name: "";
+    in property <bool> keyboard-accessible: false;
+    in property <bool> interactive: true;
     callback toggled();
+    function toggle() {
+        root.checked = !root.checked;
+        root.toggled();
+    }
     width: 35px;
     height: 20px;
     border-radius: 10px;
     background: root.checked ? #3699d9 : (switch-hit.has-hover ? #65666b : #48494d);
+    opacity: root.interactive ? 1 : 0.55;
     drop-shadow-blur: 2px;
     drop-shadow-offset-y: 1px;
     drop-shadow-color: #00000055;
@@ -117,14 +124,25 @@ component SwitchControl inherits Rectangle {
         background: #f5f5f7;
         animate x, width, height, y { duration: 110ms; easing: ease-out; }
     }
-    switch-focus := FocusScope { focus-on-tab-navigation: false; }
+    switch-focus := FocusScope {
+        enabled: root.interactive;
+        focus-on-tab-navigation: root.keyboard-accessible;
+        key-pressed(event) => {
+            if (root.keyboard-accessible && (event.text == " " || event.text == Key.Return)) {
+                root.toggle();
+                return accept;
+            }
+            return reject;
+        }
+    }
     switch-hit := TouchArea {
+        enabled: root.interactive;
         accessible-role: button;
         accessible-label: root.accessibility-name;
+        accessible-action-default => { if (root.interactive) { root.toggle(); } }
         clicked => {
             switch-focus.focus();
-            root.checked = !root.checked;
-            root.toggled();
+            root.toggle();
         }
     }
 }
@@ -429,6 +447,7 @@ component SelectField inherits Rectangle {
     in-out property <string> search-text;
     private property <int> entry-count: root.editable ? root.catalog-entries.length : root.entries.length;
     private property <length> search-height: root.editable ? 40px : 0px;
+    out property <bool> popup-open: selection.is-open;
     callback opening();
     callback custom-selected(string);
     pure function entry-hint(index: int) -> string {
@@ -517,7 +536,7 @@ component SelectField inherits Rectangle {
         width: max(0px, parent.width - 31px);
         text: root.editable ? root.display-text :
             ((root.current-index >= 0 && root.current-index < root.entry-count)
-                ? root.entry-label(root.current-index) : "");
+                ? root.entry-label(root.current-index) : root.display-text);
         color: root.editable ? root.display-color : root.entry-color(root.current-index, #dddde0);
         font-size: 13px;
         font-weight: root.label-weight;
@@ -973,25 +992,155 @@ component RadiusRow inherits Rectangle {
         RadiusSlider { value <=> root.value; }
     }
 }
-component RecoveryRow inherits Rectangle {
+export struct RecoveryAdvanced {
+    random-enabled: bool,
+    random-min: string,
+    random-max: string,
+    delay-enabled: bool,
+    delay-min: string,
+    delay-max: string,
+    repeat-enabled: bool,
+    repeat-min: string,
+    repeat-max: string,
+    critical-enabled: bool,
+    critical-percent: string,
+}
+component RecoveryOptionRow inherits HorizontalLayout {
+    in property <string> label;
+    in property <string> accessibility-name;
+    in property <bool> interactive;
+    in property <string> unit;
+    in property <bool> single-value: false;
+    in-out property <bool> checked;
+    in-out property <string> minimum;
+    in-out property <string> maximum;
+    height: 37px;
+    spacing: 9px;
+    cross-axis-alignment: center;
+    Text {
+        text: root.label;
+        color: root.interactive ? #ececf0 : #878890;
+        font-size: 13px;
+    }
+    Rectangle { horizontal-stretch: 1; }
+    if root.checked && !root.single-value: FieldInput {
+        width: 94px;
+        height: 29px;
+        accessibility-name: root.accessibility-name + " minimum";
+        text <=> root.minimum;
+        unit: root.unit;
+        numeric: true;
+        decimal: root.unit == "%";
+        enabled: root.interactive;
+    }
+    if root.checked && !root.single-value: Text {
+        text: "–"; color: #adaeb5; font-size: 13px;
+    }
+    if root.checked: FieldInput {
+        width: 94px;
+        height: 29px;
+        accessibility-name: root.single-value ? "Critical Life threshold" : root.accessibility-name + " maximum";
+        text <=> root.maximum;
+        unit: root.unit;
+        numeric: true;
+        decimal: root.unit == "%";
+        enabled: root.interactive;
+    }
+    SwitchControl {
+        accessibility-name: root.accessibility-name;
+        checked <=> root.checked;
+        keyboard-accessible: true;
+        interactive: root.interactive;
+    }
+}
+component RecoveryCard inherits SectionCard {
     in property <string> label;
     in property <color> enabled-color;
-    in-out property <bool> checked: false;
+    in property <bool> has-critical: false;
+    in property <string> sampled-threshold;
+    in-out property <bool> checked;
     in-out property <string> value;
-    height: 37px;
-    background: transparent;
+    in-out property <bool> expanded;
+    in-out property <RecoveryAdvanced> advanced;
+    callback expansion-changed();
+    private property <string> other-options:
+        (root.advanced.delay-enabled ? "Delay" : "")
+        + (root.advanced.repeat-enabled ? (root.advanced.delay-enabled ? " · Repeat" : "Repeat") : "")
+        + (root.has-critical && root.advanced.critical-enabled
+            ? (root.advanced.delay-enabled || root.advanced.repeat-enabled ? " · Critical" : "Critical") : "");
+    function toggle-expanded() {
+        root.expanded = !root.expanded;
+        root.expansion-changed();
+    }
+
     HorizontalLayout {
+        height: 37px;
         spacing: 9px;
         cross-axis-alignment: center;
-        Text {
-            text: root.label;
-            font-size: 13px;
-            font-weight: 650;
-            color: root.checked ? root.enabled-color : #878890;
-            vertical-alignment: center;
+        Rectangle {
+            height: 31px;
+            horizontal-stretch: 1;
+            background: transparent;
+            HorizontalLayout {
+                spacing: 8px;
+                cross-axis-alignment: center;
+                Text {
+                    text: root.label;
+                    font-size: 13px;
+                    font-weight: 650;
+                    color: root.checked ? root.enabled-color : #878890;
+                }
+                Path {
+                    width: 10px;
+                    height: 10px;
+                    commands: root.expanded ? "M 1 3 L 5 7 L 9 3" : "M 3 1 L 7 5 L 3 9";
+                    stroke: header-focus.has-focus ? #e1e1e5 : #9b9ca4;
+                    stroke-width: 1.4px;
+                    stroke-line-cap: round;
+                    stroke-line-join: round;
+                }
+                if root.checked && !root.expanded && root.other-options != "": Text {
+                    text: root.other-options;
+                    font-size: 12px;
+                    color: #adaeb5;
+                }
+                Rectangle { horizontal-stretch: 1; }
+            }
+            header-focus := FocusScope {
+                focus-on-tab-navigation: true;
+                key-pressed(event) => {
+                    if (event.text == " " || event.text == Key.Return) {
+                        root.toggle-expanded();
+                        return accept;
+                    }
+                    return reject;
+                }
+            }
+            TouchArea {
+                mouse-cursor: pointer;
+                accessible-role: button;
+                accessible-label: root.label + " options";
+                accessible-expanded: root.expanded;
+                accessible-action-default => { root.toggle-expanded(); }
+                clicked => {
+                    header-focus.focus();
+                    root.toggle-expanded();
+                }
+            }
         }
-        Rectangle { horizontal-stretch: 1; background: transparent; }
-        FieldInput {
+        if root.checked && root.advanced.random-enabled && root.sampled-threshold != "": sampled-threshold-label := Text {
+            text: "Current " + root.sampled-threshold + "%";
+            color: #b5d5ed;
+            font-size: 12px;
+        }
+        if root.advanced.random-enabled: Text {
+            text: root.advanced.random-min + "–" + root.advanced.random-max + "%";
+            max-width: 150px;
+            overflow: elide;
+            color: root.checked ? #e1e1e5 : #878890;
+            font-size: 13px;
+        }
+        if !root.advanced.random-enabled: FieldInput {
             width: 72px;
             accessibility-name: root.label + " threshold";
             text <=> root.value;
@@ -1001,7 +1150,61 @@ component RecoveryRow inherits Rectangle {
             decimal: true;
             enabled: root.checked;
         }
-        SwitchControl { checked <=> root.checked; }
+        SwitchControl {
+            checked <=> root.checked;
+            accessibility-name: root.label + " enabled";
+            keyboard-accessible: true;
+        }
+    }
+    if root.expanded: VerticalLayout {
+        spacing: 0px;
+        Separator {}
+        RecoveryOptionRow {
+            label: "Random Threshold";
+            accessibility-name: root.label + " Random Threshold";
+            checked <=> root.advanced.random-enabled;
+            unit: "%";
+            minimum <=> root.advanced.random-min;
+            maximum <=> root.advanced.random-max;
+            interactive: root.checked;
+        }
+        Separator {}
+        RecoveryOptionRow {
+            label: "Reaction Delay";
+            accessibility-name: root.label + " Reaction Delay";
+            checked <=> root.advanced.delay-enabled;
+            unit: "ms";
+            minimum <=> root.advanced.delay-min;
+            maximum <=> root.advanced.delay-max;
+            interactive: root.checked;
+        }
+        Separator {}
+        RecoveryOptionRow {
+            label: "Repeat Interval";
+            accessibility-name: root.label + " Repeat Interval";
+            checked <=> root.advanced.repeat-enabled;
+            unit: "ms";
+            minimum <=> root.advanced.repeat-min;
+            maximum <=> root.advanced.repeat-max;
+            interactive: root.checked;
+        }
+        if root.has-critical: Separator {}
+        if root.has-critical: RecoveryOptionRow {
+            label: "Critical Life";
+            accessibility-name: root.label + " Critical Life";
+            checked <=> root.advanced.critical-enabled;
+            single-value: true;
+            maximum <=> root.advanced.critical-percent;
+            unit: "%";
+            interactive: root.checked;
+        }
+        if root.has-critical && root.advanced.critical-enabled: Text {
+            text: "Skips the delay and allows one early use until Life recovers.";
+            color: #adaeb5;
+            font-size: 12px;
+            height: 21px;
+            vertical-alignment: center;
+        }
     }
 }
 component ChoiceRow inherits Rectangle {
@@ -1306,6 +1509,7 @@ export struct RulePanel {
     wide-mode: bool,
     comparison: int,
     boolean-field: bool,
+    weapon-set: bool,
     recent-action: bool,
     positive-label: string,
     negative-label: string,
@@ -1408,6 +1612,7 @@ export component AppWindow inherits Window {
     in property <[CatalogEntry]> rule-glory-skills;
     in property <[CatalogEntry]> rule-monster-power-skills;
     in property <[string]> rule-flask-slots;
+    in property <bool> rule-third-weapon-set;
     in-out property <bool> dry-run-open;
     in property <string> dry-run-summary;
     in property <int> dry-run-state;
@@ -1526,8 +1731,21 @@ export component AppWindow inherits Window {
     in-out property <bool> hideout: false;
     in-out property <bool> life-enabled: true;
     in-out property <string> life-threshold: "60";
+    in-out property <RecoveryAdvanced> life-advanced: {
+        random-min: "40", random-max: "60", delay-min: "100", delay-max: "300",
+        repeat-min: "1000", repeat-max: "1500", critical-percent: "25",
+    };
+    in-out property <bool> life-expanded: false;
+    in property <string> life-sampled-threshold;
     in-out property <bool> mana-enabled: true;
     in-out property <string> mana-threshold: "30";
+    in-out property <RecoveryAdvanced> mana-advanced: {
+        random-min: "20", random-max: "30", delay-min: "100", delay-max: "300",
+        repeat-min: "1000", repeat-max: "1500", critical-percent: "25",
+    };
+    in-out property <bool> mana-expanded: false;
+    in property <string> mana-sampled-threshold;
+    callback save-recovery-sections();
     in-out property <[string]> utility-names: [];
     in-out property <[bool]> utility-enabled-entries: [];
     in-out property <string> automation-key: "F11";
@@ -1606,8 +1824,10 @@ export component AppWindow inherits Window {
     changed hideout => { root.profile-draft-changed(); }
     changed life-enabled => { root.profile-draft-changed(); }
     changed life-threshold => { root.profile-draft-changed(); }
+    changed life-advanced => { root.profile-draft-changed(); }
     changed mana-enabled => { root.profile-draft-changed(); }
     changed mana-threshold => { root.profile-draft-changed(); }
+    changed mana-advanced => { root.profile-draft-changed(); }
     changed utility-enabled => { root.profile-draft-changed(); }
     changed utility-nearby => { root.profile-draft-changed(); }
     changed utility-radius => { root.profile-draft-changed(); }
@@ -2414,7 +2634,24 @@ if root.editing-rule: VerticalBox {
                                 invalid: root.rule-error-field == "evaluator";
                                 selected(value) => { root.rule-select("evaluator", value); }
                             }
-                            if !root.rule-panel.boolean-field: FieldInput {
+                            if root.rule-panel.weapon-set: SelectField {
+                                width: 67px;
+                                viewport-height: root.height;
+                                viewport-width: root.width;
+                                // Keep a saved set 3 visible even when it cannot be selected offline.
+                                display-text: root.rule-value;
+                                entries: self.popup-open && root.backend-connected && root.rule-third-weapon-set ?
+                                    ["1", "2", "3"] : ["1", "2"];
+                                opening => { root.rule-command("weapon-sets"); }
+                                current-index: root.rule-value.to-float() - 1;
+                                accessibility-name: "Active Weapon Set";
+                                invalid: root.rule-error-field == "value";
+                                selected(index) => {
+                                    root.rule-value = self.entries[index];
+                                    root.rule-edit("value", root.rule-value);
+                                }
+                            }
+                            if !root.rule-panel.boolean-field && !root.rule-panel.weapon-set: FieldInput {
                                 width: 67px;
                                 numeric: true;
                                 unit: root.rule-panel.suffix;
@@ -2794,20 +3031,26 @@ if root.page == 0: VerticalBox {
     spacing: 4px;
 
     SectionHeading { text: "Recovery"; }
-    SectionCard {
-        RecoveryRow {
-            label: "Life";
-            enabled-color: GameColors.red-gem;
-            checked <=> root.life-enabled;
-            value <=> root.life-threshold;
-        }
-        Separator {}
-        RecoveryRow {
-            label: "Mana";
-            enabled-color: GameColors.blue-gem;
-            checked <=> root.mana-enabled;
-            value <=> root.mana-threshold;
-        }
+    RecoveryCard {
+        label: "Life";
+        enabled-color: GameColors.red-gem;
+        checked <=> root.life-enabled;
+        value <=> root.life-threshold;
+        advanced <=> root.life-advanced;
+        expanded <=> root.life-expanded;
+        sampled-threshold: root.dirty-settings ? "" : root.life-sampled-threshold;
+        has-critical: true;
+        expansion-changed => { root.save-recovery-sections(); }
+    }
+    RecoveryCard {
+        label: "Mana";
+        enabled-color: GameColors.blue-gem;
+        checked <=> root.mana-enabled;
+        value <=> root.mana-threshold;
+        advanced <=> root.mana-advanced;
+        expanded <=> root.mana-expanded;
+        sampled-threshold: root.dirty-settings ? "" : root.mana-sampled-threshold;
+        expansion-changed => { root.save-recovery-sections(); }
     }
 
     if root.game-index == 0: SectionHeading { text: "Utility"; separated: true; }

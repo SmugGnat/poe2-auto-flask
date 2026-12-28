@@ -19,6 +19,7 @@ pub(crate) struct Observations {
     pub(crate) stats: Option<Option<poe2::stats::ResourceStats>>,
     darkness: Option<Result<poe2::stats::Darkness, String>>,
     hit_enemy_recently: Option<Option<bool>>,
+    weapon_set: Option<Option<u32>>,
     pub(crate) requirements:
         BTreeMap<String, Result<poe2::requirements::SkillRequirements, String>>,
     pub(crate) ammo: Option<Option<poe2::ammo::Ammunition>>,
@@ -34,6 +35,7 @@ impl Observations {
     pub(crate) fn refresh_action(&mut self) {
         self.ward = None;
         self.hit_enemy_recently = None;
+        self.weapon_set = None;
         self.hotbar = None;
         self.skills = None;
         self.requirements.clear();
@@ -380,6 +382,12 @@ impl Observations {
         })
     }
 
+    pub(crate) fn weapon_set(&mut self, process: &Process, probe: &poe2::Probe) -> Option<u32> {
+        *self
+            .weapon_set
+            .get_or_insert_with(|| poe2::skills::current_weapon_set(process, probe))
+    }
+
     pub(crate) fn stacks(
         &mut self,
         process: &Process,
@@ -500,6 +508,18 @@ mod tests {
             };
             observations.refresh_action();
             assert_eq!(observations.hit_enemy_recently, None);
+        }
+    }
+
+    #[test]
+    fn final_dispatch_discards_cached_weapon_set_observations() {
+        for reading in [Some(0), Some(2), None] {
+            let mut observations = Observations {
+                weapon_set: Some(reading),
+                ..Default::default()
+            };
+            observations.refresh_action();
+            assert_eq!(observations.weapon_set, None);
         }
     }
 }

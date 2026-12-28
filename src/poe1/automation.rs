@@ -10,6 +10,7 @@ use crate::engine::{GameAutomationPolicy, TickOutcome};
 use crate::game::Game;
 use crate::input::{is_process_foreground, KeyBinding};
 use crate::process::Process;
+use crate::recovery::{RecoveryDecision, RecoveryTimers};
 use crate::rule_runtime::{RuleDispatch, RuleRuntime, RuleTick};
 use crate::session::GameSession;
 
@@ -44,6 +45,7 @@ pub fn run(
 struct Policy {
     bindings: BindingManager,
     activation_guard: ActivationGuard,
+    recovery: RecoveryTimers,
     rotation: FlaskRotation,
     run_tracker: RunTracker,
     skill_rules: Vec<SkillRule>,
@@ -67,6 +69,7 @@ impl Policy {
         Ok(Self {
             bindings: BindingManager::load()?,
             activation_guard: ActivationGuard::default(),
+            recovery: RecoveryTimers::default(),
             rotation: FlaskRotation::default(),
             run_tracker: RunTracker::default(),
             skill_rules: configured_rules(&config.poe1.skills)?,
@@ -91,6 +94,15 @@ impl Policy {
         self.skill_attempts.entry(skill).or_default().defer(started);
     }
 
+    fn record_flask(&mut self, slot: usize, kind: FlaskType, sent_at: Instant, critical: bool) {
+        self.rotation.record(slot, kind);
+        match kind {
+            FlaskType::Life => self.recovery.sent(true, sent_at, critical),
+            FlaskType::Mana => self.recovery.sent(false, sent_at, false),
+            _ => {}
+        }
+    }
+
     fn flask_key(&self, slot: usize) -> io::Result<KeyBinding> {
         match self.bindings.current() {
             BindingState::Ready(keys) => Ok(keys[slot]),
@@ -113,6 +125,7 @@ impl GameAutomationPolicy for Policy {
     fn on_config_reload(&mut self, event: ConfigReload, config: &Config) {
         if !matches!(event, ConfigReload::Unchanged) {
             self.custom_rules.stop_channel();
+            self.recovery.cancel_reactions();
         }
         match event {
             ConfigReload::Reloaded | ConfigReload::ProfileSwitched => {
@@ -130,6 +143,7 @@ impl GameAutomationPolicy for Policy {
                 self.run_tracker.reset();
                 self.rotation.reset();
                 self.activation_guard.reset();
+                self.recovery.reset();
                 // Profile edits must not shorten Convocation's recast interval.
                 self.skill_attempts
                     .retain(|skill, _| *skill == SkillId::Convocation);
@@ -146,6 +160,7 @@ impl GameAutomationPolicy for Policy {
     fn check_bindings(&mut self) {
         if self.bindings.reload() {
             self.custom_rules.stop_channel();
+            self.recovery.cancel_reactions();
             println!("{}", binding_label(self.bindings.current()));
             warn_key_conflicts(&self.skill_rules, self.bindings.current());
         }
@@ -185,6 +200,7 @@ impl GameAutomationPolicy for Policy {
     }
 
     fn on_arm_change(&mut self, _armed: bool) {
+        self.recovery.reset();
         self.run_tracker.reset();
         self.custom_rules.reset_conditions();
         self.activation_guard.reset();
@@ -192,6 +208,7 @@ impl GameAutomationPolicy for Policy {
     }
 
     fn on_inactive(&mut self) {
+        self.recovery.cancel_reactions();
         self.custom_rules.stop_channel();
         self.custom_rules.discard_input_edges();
         self.run_tracker.reset();
@@ -199,11 +216,13 @@ impl GameAutomationPolicy for Policy {
     }
 
     fn on_focus_lost(&mut self) {
+        self.recovery.cancel_reactions();
         self.run_tracker.reset();
         self.custom_rules.reset_conditions();
     }
 
     fn after_refresh(&mut self) {
+        self.recovery.cancel_reactions();
         self.activation_guard.reset();
         self.rotation.reset();
         self.run_tracker.reset();
@@ -213,6 +232,10 @@ impl GameAutomationPolicy for Policy {
 
     fn refresh(&mut self, _process: &Process, _session: &GameSession) -> io::Result<()> {
         Ok(())
+    }
+
+    fn recovery_thresholds(&self) -> [Option<f32>; 2] {
+        self.recovery.thresholds()
     }
 
     fn focus_status(&self) -> &'static str {
@@ -236,17 +259,20 @@ impl GameAutomationPolicy for Policy {
             Err(error) => return Ok(TickOutcome::RefreshFailed(error.to_string())),
         };
         if !state.area_allowed {
+            self.recovery.cancel_reactions();
             self.run_tracker.reset();
             self.custom_rules.reset_conditions();
             return Ok(TickOutcome::Status("PAUSED (town or hideout)"));
         }
         if state.vitals.health.current <= 0 {
+            self.recovery.cancel_reactions();
             self.run_tracker.reset();
             self.custom_rules.reset_conditions();
             return Ok(TickOutcome::Status("PAUSED (dead)"));
         }
 
         if self.custom_rules.holding() {
+            self.recovery.cancel_reactions();
             if self.custom_rules.needs_movement() {
                 self.custom_rules
                     .sample_movement(session.poe1_animation(process).ok(), started);
@@ -265,12 +291,18 @@ impl GameAutomationPolicy for Policy {
             return Ok(TickOutcome::Status("ENABLED (channelling)"));
         }
 
-        let flask_demand = matches!(self.bindings.current(), BindingState::Ready(_))
-            && enabled_demand(config, state.vitals);
+        let recovery = self.recovery.update(config, state.vitals, started);
+        let flask_bindings_ready = matches!(self.bindings.current(), BindingState::Ready(_));
+        if !flask_bindings_ready {
+            self.recovery.cancel_reactions();
+        }
+        let flask_demand = flask_bindings_ready && enabled_demand(config, recovery);
+        // Pending reactions must still pass the chat and grace-period checks.
+        let recovery_waiting = flask_bindings_ready && recovery.reacting;
         let skill_demand = self.skill_rules.iter().any(|rule| {
             self.guard_ready(rule.id, started) && preconditions_met(rule, state.vitals)
         });
-        if !flask_demand && !skill_demand {
+        if !flask_demand && !skill_demand && !recovery_waiting {
             self.run_tracker.reset();
             return self.custom_tick(process, session, started, state.vitals);
         }
@@ -279,6 +311,7 @@ impl GameAutomationPolicy for Policy {
         // requests a flask, a skill, or both.
         match state.chat(session, process) {
             Ok(true) => {
+                self.recovery.cancel_reactions();
                 self.custom_rules.reset_conditions();
                 return Ok(TickOutcome::Status("PAUSED (chat or focus)"));
             }
@@ -290,12 +323,13 @@ impl GameAutomationPolicy for Policy {
             Err(error) => return Ok(TickOutcome::RefreshFailed(error.to_string())),
         };
         if blocks_grace_period(effects) {
+            self.recovery.cancel_reactions();
             self.custom_rules.reset_conditions();
             return Ok(TickOutcome::Status("ENABLED"));
         }
 
         let flask = if flask_demand {
-            match self.select_flask(process, session, config, started, &mut state) {
+            match self.select_flask(process, session, config, started, &mut state, recovery) {
                 Ok(value) => {
                     if self.flask_read_warning {
                         println!("PoE1 flask reader recovered.");
@@ -304,6 +338,7 @@ impl GameAutomationPolicy for Policy {
                     value
                 }
                 Err(error) => {
+                    self.recovery.cancel_reactions();
                     // Interrupted player identity, memory I/O failures and all
                     // unclassified errors remain session-wide refresh events.
                     // Only a flask-local malformed inventory may be skipped,
@@ -400,10 +435,12 @@ impl GameAutomationPolicy for Policy {
             Err(error) => return Ok(TickOutcome::RefreshFailed(error.to_string())),
         };
         if preflight.chat || preflight.vitals.health.current <= 0 {
+            self.recovery.cancel_reactions();
             self.custom_rules.reset_conditions();
             return Ok(TickOutcome::Status("PAUSED (chat or focus)"));
         }
         if blocks_grace_period(&preflight.effects) {
+            self.recovery.cancel_reactions();
             self.custom_rules.reset_conditions();
             return Ok(TickOutcome::Status("ENABLED"));
         }
@@ -420,6 +457,8 @@ impl GameAutomationPolicy for Policy {
                 // Focus loss and stale shared state legitimately halt the tick.
                 return Ok(outcome);
             }
+        } else if flask_bindings_ready && (!flask_demand || !self.flask_read_warning) {
+            self.recovery.update(config, preflight.vitals, started);
         }
         let requested: Vec<SkillId> = skills
             .iter()
@@ -487,6 +526,7 @@ impl GameAutomationPolicy for Policy {
                     println!("{} -> {}", rule.id.label(), rule.key.label());
                 }
                 Ok(Dispatch::Skipped) if !is_process_foreground(process.pid()) => {
+                    self.recovery.cancel_reactions();
                     return Ok(TickOutcome::Status("PAUSED (chat or focus)"));
                 }
                 Ok(Dispatch::Skipped) => {}
@@ -515,12 +555,14 @@ impl Policy {
             return Ok(TickOutcome::Status("ENABLED"));
         }
         let BindingState::Ready(flask_keys) = self.bindings.current() else {
+            self.recovery.cancel_reactions();
             return Ok(TickOutcome::Status(
                 "PAUSED (custom rule bindings unavailable)",
             ));
         };
         match session.poe1_chat_active(process) {
             Ok(true) => {
+                self.recovery.cancel_reactions();
                 self.custom_rules.reset_conditions();
                 return Ok(TickOutcome::Status("PAUSED (chat or focus)"));
             }
@@ -563,12 +605,22 @@ impl Policy {
                     self.mark_skill(skill, sent_at);
                 }
             }
-            Ok(Some(RuleDispatch::Flask { slot, kind })) => self.rotation.record(slot, kind),
+            Ok(Some(RuleDispatch::Flask {
+                slot,
+                kind,
+                sent_at,
+                vitals,
+            })) => {
+                self.record_flask(slot, kind, sent_at, self.recovery.is_critical(vitals));
+            }
             Ok(None | Some(RuleDispatch::Input)) => {}
             Err(DispatchError::Validation(error)) => {
                 return Ok(TickOutcome::RefreshFailed(error.to_string()))
             }
             Err(DispatchError::Input(error)) => eprintln!("Custom rule input failed: {error}"),
+        }
+        if self.custom_rules.holding() {
+            self.recovery.cancel_reactions();
         }
         Ok(TickOutcome::Status("ENABLED"))
     }
@@ -580,6 +632,7 @@ impl Policy {
         config: &Config,
         started: Instant,
         state: &mut TickState,
+        recovery: RecoveryDecision,
     ) -> io::Result<Option<FlaskCandidate>> {
         // Only Quicksilver needs animation; do not read it for other flasks.
         let moving_ms = config.poe1.quicksilver_min_run_ms;
@@ -602,6 +655,7 @@ impl Policy {
             &effects,
             quicksilver_ready,
             !self.activation_guard.life_input_pending(),
+            recovery,
         ) {
             state.nearby(session, process).ok().cloned()
         } else {
@@ -616,6 +670,7 @@ impl Policy {
             proximity.as_ref(),
             &self.rotation,
             !self.activation_guard.life_input_pending(),
+            recovery,
         );
         Ok(chosen.map(|slot| FlaskCandidate {
             slot,
@@ -653,6 +708,7 @@ impl Policy {
         let mut effects = preflight.effects.clone();
         self.activation_guard
             .apply_to(started, preflight.vitals, &candidate.flasks, &mut effects);
+        let recovery = self.recovery.update(config, preflight.vitals, started);
         let still_selected = choose_action_rotating_guarded(
             config,
             preflight.vitals,
@@ -662,6 +718,7 @@ impl Policy {
             candidate.proximity.as_ref(),
             &self.rotation,
             !self.activation_guard.life_input_pending(),
+            recovery,
         ) == Some(slot);
         if !quicksilver_motion_ok || !still_selected {
             return Ok(TickOutcome::Status("ENABLED"));
@@ -682,7 +739,7 @@ impl Policy {
                     if flask.unique.is_some() {
                         self.activation_guard.mark_unique(slot, &candidate.flasks);
                     }
-                    self.rotation.record(slot, flask.flask_type);
+                    self.record_flask(slot, flask.flask_type, sent_at, recovery.critical);
                     println!(
                         "{} flask (slot {}) -> {} | charges {} | effective cost {}",
                         flask
@@ -696,6 +753,7 @@ impl Policy {
                 }
             }
             Ok(Dispatch::Skipped) if !is_process_foreground(process.pid()) => {
+                self.recovery.cancel_reactions();
                 return Ok(TickOutcome::Status("PAUSED (chat or focus)"));
             }
             Ok(Dispatch::Skipped) => {}

@@ -161,7 +161,21 @@ fn migrates_legacy_without_modifying_or_deleting_original() {
     store.select_game(Game::Poe2).unwrap();
     assert_eq!(store.current().poe1, Poe1Config::default());
     assert_eq!(store.current().mana.threshold_percent, 42.0);
+    assert_eq!(store.current().health.random_threshold.min, 40.0);
+    assert_eq!(store.current().mana.random_threshold.min, 20.0);
     assert_eq!(fs::read_to_string(&legacy).unwrap(), source);
+}
+
+#[test]
+fn life_and_mana_expanded_settings_roundtrip_and_legacy_default() {
+    let temp = Temporary::new();
+    let (mut store, _) = ProfileStore::open(temp.root(), &temp.0.join("missing")).unwrap();
+    let mut ui = store.settings().ui.clone();
+    ui.life_expanded = true;
+    store.save_ui_settings(ui).unwrap();
+    let (store, _) = ProfileStore::open(temp.root(), &temp.0.join("missing")).unwrap();
+    assert!(store.settings().ui.life_expanded);
+    assert!(!store.settings().ui.mana_expanded);
 }
 
 #[test]

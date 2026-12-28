@@ -300,6 +300,30 @@ fn deployment_scope_unifies_three_weapon_sets_and_preserves_subskills() {
 }
 
 #[test]
+fn third_set_picker_needs_a_live_selector_or_a_third_set_grant() {
+    let mut skills = Skills {
+        entries: vec![
+            skill("Shared", 0x8604_0040),
+            skill("Shared", 0x8604_0041),
+            skill("Other", 0x8604_0043),
+        ],
+        cooldowns: None,
+        weapon_set: Some(0),
+        visible_slots: BTreeSet::new(),
+    };
+    assert!(!skills.third_weapon_set_confirmed());
+    skills.weapon_set = Some(2);
+    assert!(skills.third_weapon_set_confirmed());
+    skills.entries.push(skill("Shared", 0x8604_0042));
+    for active in [0, 1] {
+        skills.weapon_set = Some(active);
+        assert!(skills.third_weapon_set_confirmed());
+    }
+    skills.weapon_set = None;
+    assert!(!skills.third_weapon_set_confirmed());
+}
+
+#[test]
 fn third_set_selector_is_known_and_unsupported_encodings_remain_unavailable() {
     for index in 0..3 {
         assert_eq!(decode_weapon_set(index), Some(index as u32));

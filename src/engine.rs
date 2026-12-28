@@ -59,6 +59,7 @@ pub trait GameAutomationPolicy {
         started: Instant,
     ) -> io::Result<TickOutcome>;
 
+    fn recovery_thresholds(&self) -> [Option<f32>; 2];
     fn focus_status(&self) -> &'static str;
     fn waiting_status(&self) -> &'static str;
 }
@@ -265,6 +266,7 @@ pub fn run<P: GameAutomationPolicy>(
 
         session.begin_tick();
         let outcome = policy.tick(process, &mut session, config_manager.current(), started)?;
+        control.recovery_thresholds(policy.recovery_thresholds());
         control.observe_buffs(session.observed_buff_names());
         match outcome {
             TickOutcome::Status(next) => {

@@ -3,6 +3,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::io;
 
 use crate::process::Process;
+use crate::rules::WEAPON_SET_COUNT;
 
 use super::memory::{component, invalid, u32_at, u64_at, valid_ptr, vector, vector_range};
 use super::offsets::skills::*;
@@ -13,7 +14,6 @@ pub(crate) mod channeling;
 
 // Equipment skill IDs use 40/41/42 for the three supported weapon sets.
 // Keep unsupported selector/source encodings unavailable.
-const WEAPON_SET_COUNT: u32 = 3;
 const WEAPON_SET_SOURCE: u32 = 0x40;
 
 pub(crate) struct Skill {
@@ -63,6 +63,18 @@ pub(crate) struct Skills {
 impl Skills {
     pub(crate) fn weapon_set(&self) -> Option<u32> {
         self.weapon_set
+    }
+
+    /// The active selector alone cannot reveal an inactive third set.
+    pub(crate) fn third_weapon_set_confirmed(&self) -> bool {
+        match self.weapon_set {
+            Some(2) => true,
+            Some(0 | 1) => self
+                .entries
+                .iter()
+                .any(|skill| runtime_weapon_set(skill.runtime_id) == Some(2)),
+            _ => false,
+        }
     }
 
     pub(crate) fn find(&self, name: &str) -> Result<Option<&Skill>, LookupError> {

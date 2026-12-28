@@ -234,7 +234,38 @@ fn game_neutral_toml_round_trips_nested_branches() {
     assert!(!Field::Rage.supports(Game::Poe1));
     assert!(Field::Darkness.supports(Game::Poe2));
     assert!(!Field::Darkness.supports(Game::Poe1));
+    assert!(Field::WeaponSet.supports(Game::Poe2));
+    assert!(!Field::WeaponSet.supports(Game::Poe1));
     assert!(!Field::ExertedAttacks.supports(Game::Poe2));
+}
+
+#[test]
+fn weapon_set_condition_accepts_one_through_three_and_rejects_zero_and_four() {
+    let mut check = Condition {
+        field: Field::WeaponSet,
+        evaluator: Evaluator::Equal,
+        ..Condition::default()
+    };
+    for value in 1..=3 {
+        check.value = value;
+        assert!(check.validate().is_ok());
+    }
+    for value in [0, 4] {
+        check.value = value;
+        assert_eq!(check.validate().unwrap_err().0, RuleField::Value);
+    }
+    check.value = 2;
+    for evaluator in Evaluator::ALL {
+        check.evaluator = evaluator;
+        check.validate().unwrap();
+        assert_eq!(check.matches(None), Match::Unavailable);
+        for set in [1.0, 2.0, 3.0] {
+            assert_eq!(
+                check.matches(Some(set)) == Match::Yes,
+                evaluator.test(set, 2.0)
+            );
+        }
+    }
 }
 
 #[test]

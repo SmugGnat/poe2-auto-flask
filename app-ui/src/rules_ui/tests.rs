@@ -635,11 +635,13 @@ fn condition_picker_only_contains_conditions_for_the_selected_game() {
     assert!(!poe1.contains(&"Rage"));
     assert!(!poe1.contains(&"Darkness"));
     assert!(!poe1.contains(&"Recent Actions"));
+    assert!(!poe1.contains(&"Weapon Set"));
     assert!(poe1.contains(&"Exerted Attacks"));
     assert!(poe2.contains(&"Runic Ward"));
     assert!(poe2.contains(&"Rage"));
     assert!(poe2.contains(&"Darkness"));
     assert!(poe2.contains(&"Recent Actions"));
+    assert!(poe2.contains(&"Weapon Set"));
     assert!(!poe2.contains(&"Exerted Attacks"));
     for game in [Game::Poe1, Game::Poe2] {
         assert!(visible_kinds(game)
@@ -647,6 +649,136 @@ fn condition_picker_only_contains_conditions_for_the_selected_game() {
         assert!(labels(game).contains(&"Life"));
         assert!(labels(game).contains(&"Buff"));
     }
+}
+
+fn poe2_dry_run_row(ui: &AppWindow, branch: &Branch, reading: Option<f64>) -> DryRunRow {
+    show_result(
+        ui,
+        Game::Poe2,
+        InspectionRequest::DryRun,
+        branch.clone(),
+        Ok(RuleInspection::DryRun {
+            conditions: vec![vec![reading]],
+            outcome: branch.evaluate(|_| reading),
+            channelled: None,
+            readiness: None,
+            movement: None,
+            flask: None,
+            deployments: None,
+            counters: None,
+            skill_bar: None,
+            skill_key: None,
+            nearby: None,
+            entity_buffs: vec![],
+        }),
+        &[],
+    );
+    ui.get_dry_run_groups()
+        .row_data(0)
+        .unwrap()
+        .rows
+        .row_data(0)
+        .unwrap()
+}
+
+#[test]
+fn weapon_set_picker_saves_the_active_set_number_and_reports_it_in_dry_run() {
+    use i_slint_backend_testing::{AccessibleRole, ElementHandle};
+    use slint::platform::PointerEventButton;
+    use std::time::Duration;
+
+    let _slint = crate::tests::init_slint_test();
+    let path = std::env::temp_dir().join(format!("auto-flask-weapon-set-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&path);
+    let open = || {
+        let mut state = Editor::open(path.clone(), &path.join("missing.toml")).unwrap();
+        state.store.select_game(Game::Poe2).unwrap();
+        state.game = Game::Poe2;
+        state.reload_selected().unwrap();
+        state
+    };
+    let mut state = open();
+    let ui = AppWindow::new().unwrap();
+    ui.window().set_size(slint::PhysicalSize::new(780, 552));
+    state.update_ui(&ui);
+    let editor = Rc::new(RefCell::new(state));
+    crate::bind_profile_editor(&ui, &editor);
+    ui.set_page(4);
+    ui.show().unwrap();
+    ui.invoke_rule_command("new-rule".into());
+    ui.invoke_rule_edit("name".into(), "Engage on set 2".into());
+    ui.invoke_rule_edit("skill".into(), "EngagePlayer".into());
+    ui.invoke_rule_edit("key".into(), "Q".into());
+    let kind = ui
+        .get_rule_panel()
+        .kinds
+        .iter()
+        .position(|kind| kind == "Weapon Set")
+        .unwrap();
+    ui.invoke_rule_select("field".into(), kind as i32);
+    let panel = ui.get_rule_panel();
+    assert_eq!(panel.comparison, 0);
+    assert_eq!(ui.get_rule_value(), "1");
+    assert!(panel.weapon_set);
+    let button = |label: &str| {
+        ElementHandle::find_by_accessible_label(&ui, label)
+            .find(|element| element.accessible_role() == Some(AccessibleRole::Button))
+    };
+    let click = |label: &str| {
+        button(label)
+            .unwrap_or_else(|| panic!("Missing {label}"))
+            .mock_single_click(PointerEventButton::Left);
+        i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(16));
+    };
+    ui.set_backend_connected(true);
+    i_slint_backend_testing::mock_elapsed_time(Duration::ZERO);
+    click("Active Weapon Set");
+    assert!(button("3").is_none());
+    show_result(
+        &ui,
+        Game::Poe2,
+        InspectionRequest::WeaponSets,
+        Branch::default(),
+        Ok(RuleInspection::ThirdWeaponSet(true)),
+        &[],
+    );
+    i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(16));
+    click("3");
+    assert_eq!(ui.get_rule_value(), "3");
+    ui.invoke_save_settings();
+    assert_eq!(
+        open().saved_config.custom_rules.rules[0].branches[0].groups[0].conditions[0].value,
+        3
+    );
+
+    // Each opening needs fresh evidence. A saved value remains intact offline.
+    ui.set_backend_connected(false);
+    click("Active Weapon Set");
+    assert!(!ui.get_rule_third_weapon_set());
+    assert!(button("3").is_none());
+    assert_eq!(ui.get_rule_value(), "3");
+    click("2");
+    assert_eq!(ui.get_rule_value(), "2");
+    ui.invoke_save_settings();
+    assert!(!ui.get_dirty_settings(), "{}", ui.get_displayed_error());
+    let branch = open().saved_config.custom_rules.rules[0].branches[0].clone();
+    let condition = &branch.groups[0].conditions[0];
+    assert_eq!(condition.field, Field::WeaponSet);
+    assert_eq!(condition.evaluator, Evaluator::Equal);
+    assert_eq!(condition.value, 2);
+    for (reading, result, observed) in [
+        (Some(1.0), "Fail", "Observed  1"),
+        (Some(2.0), "Pass", "Observed  2"),
+        (Some(3.0), "Fail", "Observed  3"),
+        (None, "Unavailable", ""),
+    ] {
+        let row = poe2_dry_run_row(&ui, &branch, reading);
+        assert_eq!(row.result, result);
+        assert_eq!(row.observed, observed);
+        assert!(row.label.contains("Weapon Set = 2"));
+    }
+    ui.hide().unwrap();
+    std::fs::remove_dir_all(path).unwrap();
 }
 
 #[test]
@@ -721,34 +853,7 @@ fn recent_actions_persists_no_and_reports_observed_hits_in_dry_run() {
         (Some(1.0), "Fail", "Observed  Yes"),
         (None, "Unavailable", ""),
     ] {
-        show_result(
-            &ui,
-            Game::Poe2,
-            InspectionRequest::DryRun,
-            branch.clone(),
-            Ok(RuleInspection::DryRun {
-                conditions: vec![vec![reading]],
-                outcome: branch.evaluate(|_| reading),
-                channelled: None,
-                readiness: None,
-                movement: None,
-                flask: None,
-                deployments: None,
-                counters: None,
-                skill_bar: None,
-                skill_key: None,
-                nearby: None,
-                entity_buffs: vec![],
-            }),
-            &[],
-        );
-        let row = ui
-            .get_dry_run_groups()
-            .row_data(0)
-            .unwrap()
-            .rows
-            .row_data(0)
-            .unwrap();
+        let row = poe2_dry_run_row(&ui, &branch, reading);
         assert_eq!(row.result, result);
         assert_eq!(row.observed, observed);
         assert!(row.label.contains("Hit an Enemy · No"));

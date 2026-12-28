@@ -2,6 +2,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
+use crate::game::Game;
 use crate::poe1::types::FlaskType;
 
 use super::{Config, ConfigManager, ConfigStartup, DEFAULT_CONFIG_TEXT};
@@ -333,6 +334,75 @@ key = "2"
     assert!(config.general.enable_in_hideout);
     assert_eq!(config.health.threshold_percent, 55.0);
     assert_eq!(config.mana.threshold_percent, 25.0);
+    assert_eq!(config.health.random_threshold.min, 40.0);
+    assert_eq!(config.mana.random_threshold.min, 20.0);
+    assert_eq!(config.health.reaction_delay.max_ms, 300);
+}
+
+#[test]
+fn recovery_ranges_roundtrip_and_validate() {
+    let mut config = Config::default();
+    config.health.random_threshold = crate::config::PercentRange {
+        enabled: true,
+        min: 42.5,
+        max: 59.5,
+    };
+    config.health.reaction_delay = crate::config::TimeRange {
+        enabled: true,
+        min_ms: 0,
+        max_ms: 10_000,
+    };
+    config.health.repeat_interval = crate::config::TimeRange {
+        enabled: true,
+        min_ms: 100,
+        max_ms: 300_000,
+    };
+    config.health.critical_enabled = true;
+    config.health.critical_percent = 1.5;
+    let text = toml::to_string(&config).unwrap();
+    assert_eq!(
+        Config::parse(Path::new("config.toml"), &text).unwrap(),
+        config
+    );
+    config.mana.repeat_interval.min_ms = 99;
+    assert!(config
+        .validate(Game::Poe2)
+        .unwrap_err()
+        .to_string()
+        .contains("mana.repeat_interval"));
+    config.mana.repeat_interval.min_ms = 100;
+    config.health.random_threshold.min = f32::NAN;
+    assert!(config
+        .validate(Game::Poe2)
+        .unwrap_err()
+        .to_string()
+        .contains("random_threshold"));
+}
+
+#[test]
+fn ranges_preserve_explicit_mana_values_and_reject_bad_limits() {
+    let mut c = Config::default();
+    c.mana.random_threshold = c.health.random_threshold;
+    c.mana.random_threshold.enabled = true;
+    c.mana.repeat_interval.enabled = true;
+    c.mana.repeat_interval.min_ms = 100;
+    let text = toml::to_string(&c).unwrap();
+    assert_eq!(Config::parse(Path::new("config.toml"), &text).unwrap(), c);
+    for game in [Game::Poe1, Game::Poe2] {
+        c.validate(game).unwrap();
+        let mut bad = c.clone();
+        bad.mana.random_threshold.min = 61.0;
+        assert!(bad.validate(game).is_err());
+        let mut bad = c.clone();
+        bad.mana.repeat_interval.max_ms = 300_001;
+        assert!(bad.validate(game).is_err());
+        let mut bad = c.clone();
+        bad.health.reaction_delay.max_ms = 10_001;
+        assert!(bad.validate(game).is_err());
+        let mut bad = c.clone();
+        bad.mana.critical_enabled = true;
+        assert!(bad.validate(game).is_err());
+    }
 }
 
 #[test]

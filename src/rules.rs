@@ -16,6 +16,7 @@ pub const MAX_GROUPS: usize = 8;
 pub const MAX_CONDITIONS: usize = 16;
 pub const FORTIFICATION_BUFF: &str = "fortification";
 pub const MAX_FLASK_SLOT: u8 = 5;
+pub(crate) const WEAPON_SET_COUNT: u32 = 3;
 
 pub fn stack_buff_id(id: &str) -> &str {
     if id.eq_ignore_ascii_case("fortify") {
@@ -394,6 +395,7 @@ pub enum Field {
     Rage,
     Darkness,
     HitEnemyRecently,
+    WeaponSet,
     PlayerBuff,
     BuffCopies,
     BuffSeconds,
@@ -422,6 +424,7 @@ impl Field {
             Self::Rage
                 | Self::Darkness
                 | Self::HitEnemyRecently
+                | Self::WeaponSet
                 | Self::SkillCombo
                 | Self::SkillAmmo
                 | Self::SkillGlory
@@ -532,6 +535,7 @@ impl Field {
             Self::BuffSeconds => 86_400,
             Self::Rage | Self::BuffStacks | Self::ExertedAttacks => i16::MAX as u32,
             Self::Darkness => u16::MAX as u32,
+            Self::WeaponSet => WEAPON_SET_COUNT,
             Self::SkillUsesRemaining | Self::SkillCombo => 128,
             Self::SkillAmmo | Self::SkillGlory | Self::SkillMonsterPower => u16::MAX as u32,
             Self::OwnedEntityCount => 128,
@@ -712,10 +716,11 @@ impl Condition {
                 "Select a valid source skill ID".into(),
             ));
         }
-        if self.value > self.field.max() {
+        let minimum = if self.field == Field::WeaponSet { 1 } else { 0 };
+        if !(minimum..=self.field.max()).contains(&self.value) {
             return Err((
                 RuleField::Value,
-                format!("Enter a value from 0 to {}", self.field.max()),
+                format!("Enter a value from {minimum} to {}", self.field.max()),
             ));
         }
         if self.field.is_boolean()

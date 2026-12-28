@@ -17,6 +17,7 @@ Paths below are relative to `src/`.
 | --- | --- |
 | `backend.rs`, `launch.rs`, `game.rs` | CLI, game selection, attach and reconnect |
 | `engine.rs`, `action.rs` | Automation loop and validated dispatch |
+| `recovery.rs` | Life and Mana settling, thresholds, reaction delays, repeat intervals and Critical Life |
 | `session.rs`, `game_state.rs`, `area.rs` | Adapter selection, tick snapshot, vitals and area contracts |
 | `runtime.rs`, `runtime/failure.rs` | Commands, status and failure context |
 | `telemetry.rs`, `diagnostics.rs` | Independent sidebar reads and console reports |

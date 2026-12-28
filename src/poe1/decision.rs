@@ -1,6 +1,7 @@
 //! Pure decision logic: no memory reads and no keyboard input.
 use crate::config::Config;
 use crate::game_state::LiveVitals;
+use crate::recovery::RecoveryDecision;
 
 use super::buffs::EffectsSnapshot;
 use super::config::NearbyRule;
@@ -40,6 +41,7 @@ pub fn choose_action_with_nearby(
         nearby,
         None,
         true,
+        RecoveryDecision::untimed(config, vitals),
     )
 }
 
@@ -63,13 +65,14 @@ pub fn choose_action_rotating_with_nearby(
         nearby,
         Some(rotation),
         true,
+        RecoveryDecision::untimed(config, vitals),
     )
 }
 
 /// Automation version: an outstanding unacknowledged Life input may not
 /// bypass even a genuine ongoing recovery buff.
 #[allow(clippy::too_many_arguments)]
-pub fn choose_action_rotating_guarded(
+pub(super) fn choose_action_rotating_guarded(
     config: &Config,
     vitals: LiveVitals,
     flasks: &FlaskSnapshot,
@@ -78,6 +81,7 @@ pub fn choose_action_rotating_guarded(
     nearby: Option<&NearbySnapshot>,
     rotation: &FlaskRotation,
     life_emergency_ready: bool,
+    recovery: RecoveryDecision,
 ) -> Option<usize> {
     choose_action_internal(
         config,
@@ -88,6 +92,7 @@ pub fn choose_action_rotating_guarded(
         nearby,
         Some(rotation),
         life_emergency_ready,
+        recovery,
     )
 }
 
@@ -101,36 +106,22 @@ fn choose_action_internal(
     nearby: Option<&NearbySnapshot>,
     rotation: Option<&FlaskRotation>,
     life_emergency_ready: bool,
+    recovery: RecoveryDecision,
 ) -> Option<usize> {
     // Life and mana have priority over optional utility maintenance.
-    let health = vitals.health;
-    let ci_like = health.total == 1 && vitals.energy_shield.is_some_and(|es| es.total > 0);
-    if !ci_like
-        && config.health.enabled
-        && health.current > 0
-        && health
-            .percentage()
-            .is_some_and(|percent| percent <= config.health.threshold_percent)
-    {
+    if recovery.life {
         if let Some(slot) = best_life_slot(
             flasks,
             effects,
             rotation,
-            health,
-            config.health.threshold_percent,
+            vitals.health,
+            recovery.emergency_percent,
             life_emergency_ready,
         ) {
             return Some(slot);
         }
     }
-    if config.mana.enabled
-        && vitals.mana.is_some_and(|mana| {
-            mana.usable_max() > 0
-                && mana
-                    .percentage()
-                    .is_some_and(|pct| pct <= config.mana.threshold_percent)
-        })
-    {
+    if recovery.mana {
         if let Some(slot) = best_slot(FlaskType::Mana, flasks, effects, rotation) {
             return Some(slot);
         }
@@ -193,16 +184,25 @@ pub fn needs_nearby(
     effects: &EffectsSnapshot,
     quicksilver_ready: bool,
 ) -> bool {
-    needs_nearby_guarded(config, vitals, flasks, effects, quicksilver_ready, true)
+    needs_nearby_guarded(
+        config,
+        vitals,
+        flasks,
+        effects,
+        quicksilver_ready,
+        true,
+        RecoveryDecision::untimed(config, vitals),
+    )
 }
 
-pub fn needs_nearby_guarded(
+pub(super) fn needs_nearby_guarded(
     config: &Config,
     vitals: LiveVitals,
     flasks: &FlaskSnapshot,
     effects: &EffectsSnapshot,
     quicksilver_ready: bool,
     life_emergency_ready: bool,
+    recovery: RecoveryDecision,
 ) -> bool {
     if choose_action_internal(
         config,
@@ -213,6 +213,7 @@ pub fn needs_nearby_guarded(
         None,
         None,
         life_emergency_ready,
+        recovery,
     )
     .is_some_and(|slot| {
         flasks.slots[slot].as_ref().is_some_and(|flask| {
@@ -256,7 +257,7 @@ fn best_life_slot(
     effects: &EffectsSnapshot,
     rotation: Option<&FlaskRotation>,
     health: crate::game_state::VitalPool,
-    threshold: f32,
+    emergency_percent: f32,
     life_emergency_ready: bool,
 ) -> Option<usize> {
     let any_active = flasks.slots.iter().enumerate().any(|(index, flask)| {
@@ -273,7 +274,7 @@ fn best_life_slot(
     if !life_emergency_ready
         || health
             .percentage()
-            .is_none_or(|pct| pct > (threshold / 2.0).min(25.0))
+            .is_none_or(|pct| pct > emergency_percent)
     {
         return None;
     }
@@ -351,22 +352,9 @@ fn best_eligible_slot(
         .map(|(slot, _, _, _)| slot)
 }
 
-pub fn enabled_demand(config: &Config, vitals: LiveVitals) -> bool {
-    let health = vitals.health;
-    let ci_like = health.total == 1 && vitals.energy_shield.is_some_and(|es| es.total > 0);
-    (!ci_like
-        && config.health.enabled
-        && health.current > 0
-        && health
-            .percentage()
-            .is_some_and(|pct| pct <= config.health.threshold_percent))
-        || (config.mana.enabled
-            && vitals.mana.is_some_and(|mana| {
-                mana.usable_max() > 0
-                    && mana
-                        .percentage()
-                        .is_some_and(|pct| pct <= config.mana.threshold_percent)
-            }))
+pub(super) fn enabled_demand(config: &Config, recovery: RecoveryDecision) -> bool {
+    recovery.life
+        || recovery.mana
         || config.poe1.unique.writhing_jar
         || UTILITY_TYPES
             .into_iter()

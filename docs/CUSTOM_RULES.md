@@ -26,8 +26,12 @@
   you change the binding or move it. A sent key can still be interrupted.
 - **Use Flask** uses the current binding for a belt slot, even with that
   preset off. Check the flask after changing equipment. The action checks
-  charges, active effects and the one-second slot guard. PoE2 offers Life
-  and Mana slots.
+  charges, active effects and the game's input guards. In PoE2, Life and
+  Mana each share a [recovery guard](POE2_SUPPORT.md#resources-and-recovery)
+  with their corresponding preset. Rules use their own conditions and
+  Minimum Interval. A successful Life or Mana rule use also restarts that
+  resource's [preset timing](PROFILES.md#advanced-recovery) and samples its
+  next threshold in both games.
 - **Input** taps a key, chord or mouse button once. It skips skill and flask
   checks but retains global safety checks. It leaves physically held inputs
   alone. Sequences and holds are unavailable for this action.
@@ -114,6 +118,17 @@ can still satisfy Any.
   See [resource limits](POE2_SUPPORT.md#resources-and-recovery). For PoE1
   Rage use **Buff → Stacks**.
 - Area accepts a name, internal ID, Combat Area, Hideout or Town.
+
+## Weapon Set
+
+In PoE2, choose **Condition → Weapon Set → = → 2** to cast only while set 2
+is active. Use **All** with any other requirements. The check runs before
+the cast, so a skill can still switch sets when it fires. All six comparisons
+work. For example, **Weapon Set ≠ 1** allows sets 2 and 3.
+
+The picker offers 1 and 2, and adds 3 when the connected character's active
+set or skill records confirm it. Saved set 3 conditions stay intact offline.
+Dry Run shows the active set. An unavailable reading matches no comparison.
 
 ## Recent Actions
 

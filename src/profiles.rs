@@ -50,6 +50,10 @@ pub struct UiSettings {
     pub window: Option<WindowGeometry>,
     #[serde(skip_serializing_if = "SkillSections::is_default")]
     pub skills: SkillSections,
+    #[serde(default)]
+    pub life_expanded: bool,
+    #[serde(default)]
+    pub mana_expanded: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -112,6 +116,8 @@ impl Default for UiSettings {
             scale_percent: None,
             window: None,
             skills: SkillSections::default(),
+            life_expanded: false,
+            mana_expanded: false,
         }
     }
 }
@@ -177,6 +183,7 @@ struct ProfileDocument {
     profile: ProfileInfo,
     general: GeneralConfig,
     health: FlaskConfig,
+    #[serde(deserialize_with = "FlaskConfig::deserialize_mana")]
     mana: FlaskConfig,
     #[serde(default, skip_serializing_if = "poe1_defaults")]
     poe1: Poe1Config,
@@ -230,8 +237,8 @@ impl ProfileDocument {
     fn config(&self) -> Config {
         Config {
             general: self.general.clone(),
-            health: self.health.clone(),
-            mana: self.mana.clone(),
+            health: self.health,
+            mana: self.mana,
             poe1: self.poe1.clone(),
             custom_rules: self.custom_rules.clone(),
         }

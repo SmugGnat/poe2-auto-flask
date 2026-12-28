@@ -41,6 +41,7 @@ pub struct BackendStatus {
     pub read_failure: Option<ReadFailure>,
     pub applied: Option<AppliedSettings>,
     pub seen_buffs: ObservedBuffs,
+    pub recovery_thresholds: [Option<f32>; 2],
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -155,6 +156,7 @@ impl BackendControl {
             state.game = game;
             state.reason = reason;
             if connection != Connection::Connected {
+                state.recovery_thresholds = [None; 2];
                 state.enabled = false;
                 state.focused = false;
             }
@@ -176,6 +178,7 @@ impl BackendControl {
         }
         self.update(|state| {
             if state.process_id != Some(pid) {
+                state.recovery_thresholds = [None; 2];
                 state.seen_buffs = ObservedBuffs::default();
             }
             state.process_id = Some(pid);
@@ -192,6 +195,13 @@ impl BackendControl {
         }
     }
 
+    #[cfg(any(windows, test))]
+    pub(crate) fn recovery_thresholds(&mut self, values: [Option<f32>; 2]) {
+        if self.is_supervised() && self.status.recovery_thresholds != values {
+            self.update(|state| state.recovery_thresholds = values);
+        }
+    }
+
     pub fn automation(&mut self, enabled: bool, focused: bool, reason: &str) {
         if (
             self.status.enabled,
@@ -202,6 +212,9 @@ impl BackendControl {
             return;
         }
         self.update(|state| {
+            if !enabled {
+                state.recovery_thresholds = [None; 2];
+            }
             state.enabled = enabled;
             state.focused = focused;
             state.reason = reason.to_owned();
@@ -247,6 +260,7 @@ impl BackendControl {
 
     pub fn applied(&mut self, manager: &ConfigManager) {
         self.update(|state| {
+            state.recovery_thresholds = [None; 2];
             state.applied = Some(AppliedSettings {
                 profile_id: manager.active_profile_id().map(str::to_owned),
                 config: manager.current().clone(),
@@ -303,6 +317,7 @@ impl BackendControl {
     /// Called after the engine has stopped. Deliver the final state even when
     /// the bounded channel was full during an automation tick.
     pub fn finish(&mut self, result: &std::io::Result<()>) {
+        self.status.recovery_thresholds = [None; 2];
         self.status.enabled = false;
         self.status.focused = false;
         self.status.process_id = None;
@@ -322,6 +337,21 @@ impl BackendControl {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn recovery_updates_are_coalesced_and_disarming_clears_samples() {
+        let (mut control, events, _commands) = BackendControl::supervised();
+        control.automation(true, true, "ENABLED");
+        control.recovery_thresholds([Some(52.0), None]);
+        assert_eq!(
+            events.try_iter().last().unwrap().recovery_thresholds,
+            [Some(52.0), None]
+        );
+        control.recovery_thresholds([Some(52.0), None]);
+        assert!(events.try_recv().is_err());
+        control.automation(false, false, "DISABLED");
+        assert_eq!(events.try_recv().unwrap().recovery_thresholds, [None; 2]);
+    }
 
     #[test]
     fn observed_buff_catalog_retains_names_until_the_client_changes() {
