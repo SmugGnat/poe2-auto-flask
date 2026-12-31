@@ -2,7 +2,7 @@
 
 ## Build and test a rule
 
-1. In **Rules**, click **+** or the pencil. Give the rule a name. Back keeps
+1. In **Rules**, click **Add Rule** or the pencil. Give the rule a name. Back keeps
    your draft. The three-dot menu renames, duplicates or deletes a rule.
    New rules and copies start disabled.
 2. Under **When**, combine conditions with **All** or **Any**. Choose that
@@ -13,9 +13,18 @@
 4. Use **Dry Run** to validate the draft and inspect current readings without
    sending input. Correct highlighted fields. **Copy Report** includes reader
    details. See [interpreting results](DEBUGGING.md).
-5. Enable the rule and **Custom Rules**, then **Save**. A green **Enabled**
-   badge means both switches are on. Enable automation separately with the
-   shortcut (default F11) while the game has focus.
+5. Enable each rule you want to run, then **Save**. The Rules tab shows how
+   many rules are enabled in the draft. Enable automation with the shortcut
+   (default F11) while the game has focus.
+
+Use the six-dot handle to drag a rule into priority order, or focus the handle
+and press Up or Down. Rules are checked from top to bottom, and the first
+eligible rule takes that turn. Moves between saved rules apply immediately,
+even if you discard other edits. New rules and copies start at the bottom and
+keep their draft position when you first save them.
+
+Rules from older profiles with the **Custom Rules** switch off appear disabled.
+Enable each rule you want to run.
 
 ## Actions and intervals
 
@@ -40,9 +49,8 @@
 The minimum is 300 ms in PoE2 and 1,000 ms in PoE1.
 
 Built-in actions have priority. Disabled rules and presets retain their
-bindings without reserving them. Turning off Custom Rules frees all rule keys.
-Resolve conflicts when enabling actions, including the automation shortcut
-and current game flask bindings.
+bindings without reserving them. Resolve conflicts when enabling actions,
+including the automation shortcut and current game flask bindings.
 
 ## Movement
 

@@ -25,6 +25,10 @@ Get the latest build from the [Releases page](https://github.com/SmugGnat/poe2-a
 | Windows x64 | `poe-auto-flask.exe` |
 | Linux / Steam Proton | `poe-auto-flask.AppImage` |
 
+The app checks GitHub for a newer stable release at startup and every 8 hours
+while open. Click the blue update badge above the profile selector to open
+the release page in your browser. Downloads and installation are manual.
+
 ### Windows
 
 Download and open `poe-auto-flask.exe`. No installation is required.
@@ -77,7 +81,9 @@ For example, a rule can use a skill when Life is below a threshold and enemies
 are nearby, or summon a minion when none of that type are present. Available
 conditions depend on the selected game.
 
-Enable both the individual rule and **Custom Rules**, then save your profile.
+Enable individual rules and save your profile. Drag the six-dot handles on
+Rules or Profiles to reorder entries. Moves save immediately. The first
+eligible rule in the list takes priority.
 Use **Dry Run** to see which conditions pass or fail before enabling automation.
 **Copy Report** lets you share the results when troubleshooting.
 

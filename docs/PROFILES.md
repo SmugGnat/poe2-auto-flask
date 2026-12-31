@@ -11,12 +11,13 @@ Use the shared Rust `ProfileStore` and validators for all TOML edits.
 
 ## Global settings
 
-Each game has its own active profile in `settings.toml`.
+Each game has its own active profile and profile order in `settings.toml`.
 
 ```toml
 schema_version = 1
 active_poe1 = "poe1-default"
 active_poe2 = "poe2-default"
+profile_order_poe1 = ["poe1-default", "poe1-mapping"]
 automation_key = "F11"
 
 [ui]
@@ -34,6 +35,12 @@ molten_shell_expanded = false
 ```
 
 - `automation_key` defaults to F11. Use a letter, digit or F1–F12.
+- `profile_order_poe1` and `profile_order_poe2` are optional lists of profile
+  IDs. Profiles without a saved position appear afterward, sorted by name
+  and then ID. Missing IDs are skipped. Create and Duplicate append to the
+  game's current list. Rename keeps the profile's position, and reordering
+  keeps the active profile and its rules loaded. Older versions that reject
+  unknown fields need both order keys removed before downgrading.
 - Omit `ui.scale_percent` for System or choose 100, 125, 150, 170, 175 or
   200. Scaling applies at startup.
 - Store normal physical geometry in optional `ui.window`. Omit coordinates
@@ -113,6 +120,11 @@ trigger. The sampled thresholds and running timers stay in memory.
 Omitting `custom_rules` gives an empty, disabled list. Use the shared
 types in `src/rules.rs` for rules and bounds, `src/input/condition.rs` for
 input settings and `src/profiles.rs` for versions and durable writes.
+
+The editor retains the legacy `custom_rules.enabled` field for compatibility.
+If false, all rows appear off. The first explicit activation enables only
+that rule. Reordering writes the saved rules in their new order immediately,
+preserving pending edits. New rules join the saved list on their first Save.
 
 ### PoE2 totem example
 

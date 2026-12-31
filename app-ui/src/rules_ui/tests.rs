@@ -1,6 +1,182 @@
 use super::*;
 
 #[test]
+fn rule_moves_save_existing_order_and_preserve_unsaved_changes() {
+    let _slint = crate::tests::init_slint_test();
+    let path = std::env::temp_dir().join(format!("rule-order-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&path);
+    let legacy = path.join("missing.toml");
+    let mut state = Editor::open(path.clone(), &legacy).unwrap();
+    state.store.select_game(Game::Poe1).unwrap();
+    state.game = Game::Poe1;
+    state.reload_selected().unwrap();
+    let ui = AppWindow::new().unwrap();
+    state.update_ui(&ui);
+    let editor = Rc::new(RefCell::new(state));
+    crate::bind_profile_editor(&ui, &editor);
+
+    for name in ["First", "Second", "Third"] {
+        ui.invoke_rule_command("new-rule".into());
+        ui.invoke_rule_edit("name".into(), name.into());
+    }
+    ui.invoke_rule_target("duplicate".into(), 0);
+    let names = || {
+        ui.get_rule_rows()
+            .iter()
+            .map(|row| row.name.to_string())
+            .collect::<Vec<_>>()
+    };
+    let original = ["First", "Second", "Third", "First Copy"];
+    assert_eq!(names(), original);
+    ui.invoke_save_settings();
+    assert!(!ui.get_dirty_settings(), "{}", ui.get_displayed_error());
+
+    ui.invoke_rule_target("open".into(), 1);
+    ui.invoke_move_rule(-1, 2);
+    ui.invoke_move_rule(0, 4);
+    ui.invoke_move_rule(1, 1);
+    assert_eq!(names(), original);
+    assert!(!ui.get_dirty_settings());
+
+    let (mut other, _) =
+        poe2_auto_flask::profiles::ProfileStore::open(path.clone(), &legacy).unwrap();
+    other.create_profile(Game::Poe1, "External", None).unwrap();
+    ui.invoke_move_rule(0, 3);
+    assert_ne!(
+        editor.borrow().observed_disk,
+        editor.borrow().current_disk_state()
+    );
+    assert_eq!(names(), ["Second", "Third", "First Copy", "First"]);
+    assert_eq!(ui.get_rule_panel().rule_index, 0);
+    ui.invoke_move_rule(0, 2);
+    assert_eq!(names(), ["Third", "First Copy", "Second", "First"]);
+    assert_eq!(ui.get_rule_panel().rule_index, 2);
+    assert_eq!(ui.get_rule_name(), "Second");
+    assert!(!ui.get_dirty_settings());
+
+    let saved_before = editor.borrow().saved_config.clone();
+    let hideout = ui.get_hideout();
+    ui.set_hideout(!hideout);
+    ui.invoke_rule_edit("name".into(), "".into());
+    ui.invoke_rule_target("toggle".into(), 3);
+    ui.invoke_rule_target("delete".into(), 1);
+    ui.invoke_rule_command("new-rule".into());
+    ui.invoke_rule_edit("name".into(), "Replacement".into());
+    let replacement_id = editor.borrow().edit.config.custom_rules.rules[3].id;
+    assert_eq!(replacement_id, 5);
+    ui.invoke_move_rule(3, 2);
+    assert_eq!(editor.borrow().saved_config, saved_before);
+    ui.invoke_move_rule(3, 0);
+    assert_eq!(names(), ["First", "Third", "Unnamed Rule", "Replacement"]);
+    assert!(ui.get_rule_rows().row_data(0).unwrap().enabled);
+    assert_eq!(ui.get_hideout(), !hideout);
+    assert!(ui.get_dirty_settings());
+
+    let (backend, _) =
+        poe2_auto_flask::profiles::ProfileStore::open(path.clone(), &legacy).unwrap();
+    let profile = editor.borrow().edit.info.id.clone();
+    let mut expected = saved_before;
+    expected.custom_rules.rules.rotate_right(1);
+    expected.custom_rules.rules.swap(1, 2);
+    let persisted = backend.profile_for_edit(Game::Poe1, &profile).unwrap();
+    assert_eq!(persisted.config, expected);
+
+    ui.invoke_discard_settings();
+    assert_eq!(names(), ["First", "First Copy", "Third", "Second"]);
+    assert_eq!(ui.get_hideout(), hideout);
+    assert!(!ui.get_dirty_settings());
+
+    ui.invoke_rule_command("new-rule".into());
+    ui.invoke_rule_edit("name".into(), "Saved New Rule".into());
+    ui.invoke_move_rule(4, 0);
+    ui.invoke_move_rule(4, 2);
+    ui.invoke_save_settings();
+    assert!(!ui.get_dirty_settings(), "{}", ui.get_displayed_error());
+    let persisted = backend.profile_for_edit(Game::Poe1, &profile).unwrap();
+    let saved_ids: Vec<_> = persisted
+        .config
+        .custom_rules
+        .rules
+        .iter()
+        .map(|rule| rule.id)
+        .collect();
+    assert_eq!(saved_ids, [5, 1, 2, 4, 3]);
+
+    let mut external = persisted.config;
+    external.custom_rules.rules[0].name = "Externally renamed".into();
+    let (mut backend, _) =
+        poe2_auto_flask::profiles::ProfileStore::open(path.clone(), &legacy).unwrap();
+    backend
+        .save_profile(Game::Poe1, &profile, external.clone())
+        .unwrap();
+    let before_attempt = names();
+    ui.invoke_move_rule(0, 1);
+    assert_eq!(names(), before_attempt);
+    assert!(ui.get_error_line().contains("profile changed externally"));
+    let persisted = backend.profile_for_edit(Game::Poe1, &profile).unwrap();
+    assert_eq!(persisted.config, external);
+    std::fs::remove_dir_all(path).unwrap();
+}
+
+#[test]
+fn legacy_master_off_keeps_rules_disabled_until_individually_enabled() {
+    let _slint = crate::tests::init_slint_test();
+    let path = std::env::temp_dir().join(format!("legacy-rules-off-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&path);
+    let legacy = path.join("missing.toml");
+    let mut state = Editor::open(path.clone(), &legacy).unwrap();
+    state.store.select_game(Game::Poe1).unwrap();
+    state.game = Game::Poe1;
+    let profile = state.store.active_profile_id().to_owned();
+    let mut config = state.store.current().clone();
+    for (id, name) in [(1, "First"), (2, "Second")] {
+        let mut rule = Rule::new(id);
+        rule.name = name.into();
+        rule.enabled = true;
+        config.custom_rules.rules.push(rule);
+    }
+    config.custom_rules.enabled = false;
+    state
+        .store
+        .save_profile(Game::Poe1, &profile, config)
+        .unwrap();
+    state.reload_selected().unwrap();
+    let ui = AppWindow::new().unwrap();
+    state.update_ui(&ui);
+    let editor = Rc::new(RefCell::new(state));
+    crate::bind_profile_editor(&ui, &editor);
+
+    ui.invoke_rule_target("open".into(), 0);
+    assert!(!ui.get_dirty_settings());
+    assert!(!ui.get_rule_enabled());
+    assert_eq!(ui.get_active_rule_count(), 0);
+    assert!(ui.get_rule_rows().iter().all(|row| !row.enabled));
+    ui.invoke_move_rule(0, 1);
+    assert!(!ui.get_dirty_settings(), "{}", ui.get_displayed_error());
+    let reordered = editor.borrow().saved_config.custom_rules.clone();
+    assert!(!reordered.enabled);
+    assert!(reordered.rules.iter().all(|rule| rule.enabled));
+
+    ui.invoke_rule_target("toggle".into(), 1);
+    assert_eq!(ui.get_active_rule_count(), 1);
+    assert!(ui.get_rule_enabled());
+    assert!(ui.get_dirty_settings());
+    ui.invoke_discard_settings();
+    assert_eq!(ui.get_active_rule_count(), 0);
+    assert!(!ui.get_dirty_settings());
+
+    ui.invoke_rule_target("toggle".into(), 1);
+    ui.invoke_save_settings();
+    assert!(!ui.get_dirty_settings(), "{}", ui.get_displayed_error());
+    let saved = editor.borrow().saved_config.custom_rules.clone();
+    assert!(saved.enabled);
+    assert_eq!(saved.rules[1].id, 1);
+    assert!(saved.rules[1].enabled);
+    assert!(!saved.rules[0].enabled);
+    std::fs::remove_dir_all(path).unwrap();
+}
+
+#[test]
 fn input_editor_records_buttons_and_persists_pressed_and_held_modes() {
     use i_slint_backend_testing::ElementHandle;
     use slint::platform::PointerEventButton;

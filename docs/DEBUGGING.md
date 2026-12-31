@@ -24,7 +24,7 @@ binding and reader details. Dry Run reads the draft without sending input.
 It works with the UI focused. Physical input observations still require game
 focus. Last gameplay samples and picker history are diagnostic only.
 
-For live execution check the saved profile, master and rule switches, armed
+For live execution check the saved profile, individual rule switches, armed
 state, allowed area, focus, life, chat, grace period and physical Ctrl. Check
 the key or slot, interval, preset priority, exclusive hold and [final validation](SOURCE_LAYOUT.md#decision-flow).
 Dry Run shows current movement. Automation tracks continuous running time.

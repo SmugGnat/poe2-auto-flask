@@ -1,6 +1,7 @@
 //! Versioned, file-backed profile store shared by the UI and automation backend.
 //! No game memory work and no filesystem traversal in the 100ms policy loop.
 //! Active files are stat-ed by the engine's existing once-per-second poll.
+use std::collections::HashMap;
 use std::fs::{self, OpenOptions};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
@@ -34,6 +35,10 @@ pub struct AppSettings {
     pub schema_version: u32,
     pub active_poe1: String,
     pub active_poe2: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    profile_order_poe1: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    profile_order_poe2: Vec<String>,
     #[serde(default, skip_serializing_if = "AutomationKey::is_default")]
     pub automation_key: AutomationKey,
     #[serde(default)]
@@ -139,6 +144,8 @@ impl Default for AppSettings {
             schema_version: SCHEMA_VERSION,
             active_poe1: POE1_DEFAULT.into(),
             active_poe2: POE2_DEFAULT.into(),
+            profile_order_poe1: Vec::new(),
+            profile_order_poe2: Vec::new(),
             automation_key: AutomationKey::default(),
             ui: UiSettings::default(),
         }
@@ -157,6 +164,13 @@ impl AppSettings {
         match game {
             Game::Poe1 => self.active_poe1 = id.to_string(),
             Game::Poe2 => self.active_poe2 = id.to_string(),
+        }
+    }
+
+    fn profile_order(&self, game: Game) -> &[String] {
+        match game {
+            Game::Poe1 => &self.profile_order_poe1,
+            Game::Poe2 => &self.profile_order_poe2,
         }
     }
 
@@ -499,8 +513,56 @@ impl ProfileStore {
                 entries.push(document.profile);
             }
         }
-        entries.sort_by(|a, b| a.name.cmp(&b.name).then_with(|| a.id.cmp(&b.id)));
+        let mut positions = HashMap::new();
+        for (index, id) in self.settings.profile_order(game).iter().enumerate() {
+            positions.entry(id.as_str()).or_insert(index);
+        }
+        entries.sort_by(|a, b| {
+            let a_rank = positions.get(a.id.as_str()).copied().unwrap_or(usize::MAX);
+            let b_rank = positions.get(b.id.as_str()).copied().unwrap_or(usize::MAX);
+            a_rank
+                .cmp(&b_rank)
+                .then_with(|| a.name.cmp(&b.name))
+                .then_with(|| a.id.cmp(&b.id))
+        });
         Ok(entries)
+    }
+
+    /// Resolve both ends by ID in case the directory changed during a drag.
+    pub fn move_profile(&mut self, game: Game, id: &str, target: &str) -> io::Result<()> {
+        self.reject_external_settings_change()?;
+        let mut ids = self.list_profile_ids(game)?;
+        let source = ids
+            .iter()
+            .position(|entry| entry == id)
+            .ok_or_else(|| invalid("profile does not exist for this game"))?;
+        let index = ids
+            .iter()
+            .position(|entry| entry == target)
+            .ok_or_else(|| invalid("destination profile no longer exists"))?;
+        if source != index {
+            let id = ids.remove(source);
+            ids.insert(index, id);
+            self.save_profile_order(game, ids)?;
+        }
+        Ok(())
+    }
+
+    fn list_profile_ids(&self, game: Game) -> io::Result<Vec<String>> {
+        Ok(self
+            .list_profiles(game)?
+            .into_iter()
+            .map(|p| p.id)
+            .collect())
+    }
+
+    fn save_profile_order(&mut self, game: Game, ids: Vec<String>) -> io::Result<()> {
+        let mut settings = self.settings.clone();
+        match game {
+            Game::Poe1 => settings.profile_order_poe1 = ids,
+            Game::Poe2 => settings.profile_order_poe2 = ids,
+        }
+        self.save_settings(settings)
     }
 
     /// Returns an owned, editable snapshot. No background filesystem watcher
@@ -539,14 +601,16 @@ impl ProfileStore {
         self.save_profile(game, &edit.info.id, edit.config)
     }
 
-    /// Duplicates all per-game automation settings into a new stable-ID file.
+    /// Creates a stable-ID file and appends it to the game's list. When
+    /// duplicating, the new profile receives all per-game automation settings.
     pub fn create_profile(
-        &self,
+        &mut self,
         game: Game,
         name: &str,
         duplicate_from: Option<&str>,
     ) -> io::Result<ProfileInfo> {
         valid_name(name)?;
+        self.reject_external_settings_change()?;
         let source = match duplicate_from {
             Some(id) => read_profile(&self.root, id, Some(game))?.config(),
             None => Config::default(),
@@ -555,6 +619,7 @@ impl ProfileStore {
         if game == Game::Poe2 {
             source.poe1 = Poe1Config::default();
         }
+        let ids = self.list_profile_ids(game)?;
         let prefix = format!("{}-{}", game_id(game), slug(name));
         for index in 0..1000 {
             let id = if index == 0 {
@@ -563,8 +628,17 @@ impl ProfileStore {
                 format!("{prefix}-{index}")
             };
             let path = profile_path(&self.root, &id)?;
+            if path.try_exists()? {
+                continue;
+            }
             let doc = ProfileDocument::new(&id, name, game, source.clone())?;
-            match write_new(&path, &encode(&path, &doc)?) {
+            let content = encode(&path, &doc)?;
+            // Save the position before publishing the file. A failed or
+            // interrupted create leaves a missing ID that listing skips.
+            let mut order = ids.clone();
+            order.push(id);
+            self.save_profile_order(game, order)?;
+            match write_new(&path, &content) {
                 Ok(()) => return Ok(doc.profile),
                 Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
                 Err(error) => return Err(error),
@@ -578,7 +652,16 @@ impl ProfileStore {
         let path = profile_path(&self.root, id)?;
         let mut document = ProfileDocument::read(&path, id, Some(game))?;
         document.profile.name = name.trim().into();
-        atomic_replace(&path, &encode(&path, &document)?)?;
+        let content = encode(&path, &document)?;
+        if !self
+            .settings
+            .profile_order(game)
+            .iter()
+            .any(|item| item == id)
+        {
+            self.save_profile_order(game, self.list_profile_ids(game)?)?;
+        }
+        atomic_replace(&path, &content)?;
         self.update_observed_stamp(game, id)?;
         Ok(())
     }
@@ -586,7 +669,9 @@ impl ProfileStore {
     pub fn save_profile(&mut self, game: Game, id: &str, config: Config) -> io::Result<()> {
         let path = profile_path(&self.root, id)?;
         let old = ProfileDocument::read(&path, id, Some(game))?;
-        let new = ProfileDocument::new(id, &old.profile.name, game, config)?;
+        let mut new = ProfileDocument::new(id, &old.profile.name, game, config)?;
+        // A settings-only save must preserve the exact user-authored name.
+        new.profile = old.profile;
         atomic_replace(&path, &encode(&path, &new)?)?;
         if game == self.active_game && self.settings.active_for(game) == id {
             self.current = new.config();
@@ -652,6 +737,7 @@ impl ProfileStore {
 
     pub fn delete_profile(&self, game: Game, id: &str) -> io::Result<()> {
         valid_id(id)?;
+        self.reject_external_settings_change()?;
         if self.settings.active_for(game) == id {
             return Err(invalid(
                 "switch away from the active profile before deleting it",

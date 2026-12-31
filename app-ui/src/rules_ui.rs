@@ -26,8 +26,8 @@ use slint::{ComponentHandle, Model, ModelRc, SharedString, VecModel};
 
 use crate::skill_names::display as skill_label;
 use crate::{
-    AppWindow, CatalogEntry, DryRunGroup, DryRunRow, Editor, GameColors, RuleCatalog,
-    RuleCondition, RuleGroup, RulePanel, RuleRow,
+    status, status_error, AppWindow, CatalogEntry, DryRunGroup, DryRunRow, Editor, GameColors,
+    RuleCatalog, RuleCondition, RuleGroup, RulePanel, RuleRow,
 };
 
 mod inspection;
@@ -370,7 +370,6 @@ impl Selection {
         Self {
             rule: Some(rule),
             focus_name,
-            condition: Some(0),
             ..Self::default()
         }
     }
@@ -741,7 +740,13 @@ fn view_index(index: Option<usize>) -> i32 {
 fn render(editor: &Editor, ui: &AppWindow) {
     let rules = &editor.edit.config.custom_rules;
     let selection = editor.rule_selection;
-    ui.set_rule_profile_enabled(rules.enabled);
+    ui.set_active_rule_count(
+        rules
+            .rules
+            .iter()
+            .filter(|rule| rules.enabled && rule.enabled)
+            .count() as i32,
+    );
     ui.set_rule_rows(model(rules.rules.iter().map(|rule| {
         RuleRow {
             name: if rule.name.trim().is_empty() {
@@ -750,12 +755,12 @@ fn render(editor: &Editor, ui: &AppWindow) {
                 &rule.name
             }
             .into(),
-            enabled: rule.enabled,
+            enabled: rules.enabled && rule.enabled,
         }
     })));
     let current_rule = selection.rule.and_then(|index| rules.rules.get(index));
     ui.set_rule_name(current_rule.map_or("", |rule| rule.name.as_str()).into());
-    ui.set_rule_enabled(current_rule.is_some_and(|rule| rule.enabled));
+    ui.set_rule_enabled(current_rule.is_some_and(|rule| rules.enabled && rule.enabled));
     let mut panel = RulePanel {
         rule_index: view_index(selection.rule),
         focus_name: selection.focus_name,
@@ -1168,10 +1173,67 @@ fn update_field(condition: &mut Condition, field: Field, keep_id: bool) {
     };
 }
 
-fn next_id(draft: &RuleSettings) -> u32 {
+fn next_id(draft: &RuleSettings, saved: &RuleSettings) -> u32 {
+    // A pending deletion still owns its saved ID when the list is reordered.
     (1..)
-        .find(|id| draft.rules.iter().all(|rule| rule.id != *id))
+        .find(|id| {
+            draft
+                .rules
+                .iter()
+                .chain(&saved.rules)
+                .all(|rule| rule.id != *id)
+        })
         .expect("bounded rule list")
+}
+
+fn save_rule_order(editor: &mut Editor, reordered: &[Rule]) -> std::io::Result<bool> {
+    let saved = &editor.saved_config.custom_rules.rules;
+    let order: Vec<_> = reordered
+        .iter()
+        .filter_map(|rule| saved.iter().position(|entry| entry.id == rule.id))
+        .collect();
+    if order.is_sorted() {
+        return Ok(false);
+    }
+
+    // Reorder the saved rows visible in the draft. A pending deletion keeps
+    // its saved slot, and a new row joins the saved order on its first Save.
+    let mut slots = order.clone();
+    slots.sort_unstable();
+    let mut config = editor.saved_config.clone();
+    for (slot, index) in slots.into_iter().zip(order) {
+        config.custom_rules.rules[slot] = saved[index].clone();
+    }
+    let mut edit = editor.edit.clone();
+    edit.config = config.clone();
+    editor.store.save_edited(edit)?;
+
+    let mut refreshed = editor
+        .store
+        .profile_for_edit(editor.game, &editor.edit.info.id)?;
+    if refreshed.config != config || refreshed.info != editor.edit.info {
+        return Err(std::io::Error::other(
+            "Profile changed while saving rule order",
+        ));
+    }
+    refreshed.config.clone_from(&editor.edit.config);
+    editor.edit = refreshed;
+    editor.saved_config = config;
+    // Leave changes to settings and other profiles visible to the file poller.
+    let filename = format!("{}.toml", editor.edit.info.id);
+    let observed = &mut editor.observed_disk;
+    let directory = editor.store.root().join("profiles");
+    if let Some(entry) = observed
+        .profiles
+        .iter_mut()
+        .find(|entry| entry.0 == filename)
+    {
+        if let Some((len, modified)) = crate::disk_file_state(&directory.join(&filename)) {
+            *entry = (filename, len, modified);
+        }
+    }
+    observed.profile_dir = crate::disk_file_state(&directory);
+    Ok(true)
 }
 
 pub(super) fn bind(ui: &AppWindow, editor: &Rc<RefCell<Editor>>) {
@@ -1208,7 +1270,6 @@ pub(super) fn bind(ui: &AppWindow, editor: &Rc<RefCell<Editor>>) {
         let mut redraw = false;
         let mut key_owner = None;
         match attribute.as_str() {
-            "master" => draft.enabled = !draft.enabled,
             "name" => {
                 let Some(rule) = cursor.rule.and_then(|index| draft.rules.get_mut(index)) else {
                     return;
@@ -1321,7 +1382,11 @@ pub(super) fn bind(ui: &AppWindow, editor: &Rc<RefCell<Editor>>) {
         };
         let mut editor = state.borrow_mut();
         let mut cursor = editor.rule_selection;
-        let draft = &mut editor.edit.config.custom_rules;
+        let Editor {
+            saved_config, edit, ..
+        } = &mut *editor;
+        let saved = &saved_config.custom_rules;
+        let draft = &mut edit.config.custom_rules;
         if index >= draft.rules.len() {
             return;
         }
@@ -1329,6 +1394,14 @@ pub(super) fn bind(ui: &AppWindow, editor: &Rc<RefCell<Editor>>) {
         match action.as_str() {
             "open" | "rename" => cursor = Selection::open(index, action == "rename"),
             "toggle" => {
+                // A legacy profile could store enabled rows behind a disabled
+                // master switch. Enable only the row the user asked to enable.
+                if !draft.enabled {
+                    for rule in &mut draft.rules {
+                        rule.enabled = false;
+                    }
+                    draft.enabled = true;
+                }
                 let rule = &mut draft.rules[index];
                 rule.enabled = !rule.enabled;
                 if rule.enabled {
@@ -1341,7 +1414,7 @@ pub(super) fn bind(ui: &AppWindow, editor: &Rc<RefCell<Editor>>) {
             }
             "duplicate" if draft.rules.len() < MAX_RULES => {
                 let mut copy = draft.rules[index].clone();
-                copy.id = next_id(draft);
+                copy.id = next_id(draft, saved);
                 copy.enabled = false;
                 copy.name = format!("{} Copy", copy.name.chars().take(75).collect::<String>());
                 let index = draft.rules.len();
@@ -1364,6 +1437,40 @@ pub(super) fn bind(ui: &AppWindow, editor: &Rc<RefCell<Editor>>) {
         if matches!(action.as_str(), "open" | "rename" | "duplicate") {
             inspect(&ui, &mut editor, InspectionRequest::SkillBinding);
         }
+    });
+
+    let weak = ui.as_weak();
+    let state = editor.clone();
+    ui.on_move_rule(move |from, to| {
+        let Some(ui) = weak.upgrade() else { return };
+        let (Ok(from), Ok(to)) = (usize::try_from(from), usize::try_from(to)) else {
+            return;
+        };
+        let mut editor = state.borrow_mut();
+        let selected = editor.rule_selection.rule;
+        let rules = &editor.edit.config.custom_rules.rules;
+        if from == to || from >= rules.len() || to >= rules.len() {
+            return;
+        }
+        let selected_id = selected
+            .and_then(|index| rules.get(index))
+            .map(|rule| rule.id);
+        let mut reordered = rules.clone();
+        let moved = reordered.remove(from);
+        reordered.insert(to, moved);
+        match save_rule_order(&mut editor, &reordered) {
+            Ok(true) => status(&ui, ""),
+            Ok(false) => (),
+            Err(error) => {
+                status_error(&ui, format!("Could not save rule order: {error}"));
+                return;
+            }
+        }
+        editor.rule_selection.rule =
+            selected_id.and_then(|id| reordered.iter().position(|rule| rule.id == id));
+        editor.edit.config.custom_rules.rules = reordered;
+        render(&editor, &ui);
+        validate(&editor, &ui);
     });
 
     let weak = ui.as_weak();
@@ -1613,12 +1720,16 @@ pub(super) fn bind(ui: &AppWindow, editor: &Rc<RefCell<Editor>>) {
         let mut editor = state.borrow_mut();
         let game = editor.game;
         let mut cursor = editor.rule_selection;
-        let draft = &mut editor.edit.config.custom_rules;
+        let Editor {
+            saved_config, edit, ..
+        } = &mut *editor;
+        let saved = &saved_config.custom_rules;
+        let draft = &mut edit.config.custom_rules;
         match command.as_str() {
             "back" => cursor = Selection::default(),
             "new-rule" if draft.rules.len() < MAX_RULES => {
                 let index = draft.rules.len();
-                let mut rule = Rule::new(next_id(draft));
+                let mut rule = Rule::new(next_id(draft, saved));
                 rule.name.clear();
                 if game == Game::Poe2 {
                     let action = &mut rule.branches[0].action;
@@ -1627,6 +1738,7 @@ pub(super) fn bind(ui: &AppWindow, editor: &Rc<RefCell<Editor>>) {
                 }
                 draft.rules.push(rule);
                 cursor = Selection::open(index, true);
+                cursor.condition = Some(0);
             }
             "new-group" => {
                 let Some(branch) = cursor.branch_mut(draft) else {

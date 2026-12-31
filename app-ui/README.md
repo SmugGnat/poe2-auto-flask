@@ -9,6 +9,7 @@ Linux runs the same executable through Proton.
 | --- | --- |
 | `ui/main.slint` | Pages, controls, popups, tooltips and tray menu |
 | `src/main.rs` | Editor, callbacks, profiles, placement and presentation lifecycle |
+| `src/updates.rs` | Stable release checks and browser handoff |
 | `src/rules_ui.rs` | Rule drafts, selection, validation and reports |
 | `src/rules_ui/inspection.rs` | Read-only picker and Dry Run worker |
 | `src/input_ui.rs` | Key and mouse recording |
@@ -35,7 +36,7 @@ on draft, selection or visibility changes. The worker waits when idle.
 | --- | --- |
 | Visible | `Presentation` checks files and geometry every two seconds. Sidebar polls at most twice a second. |
 | Covered by selected fullscreen game | Suspend presentation. An open PoE2 window can still capture buff names with automation off. An open rule editor can retain gameplay input for preview. |
-| Minimized or in tray | Stop timers, telemetry, preview leases and picker capture. Clear queued inspections. Discard late results. |
+| Minimized or in tray | Stop presentation timers, telemetry, preview leases and picker capture. Clear queued inspections. Discard late results. |
 | Restored | Refresh status and files, restart timers and preserve unsaved drafts. |
 
 During suspension, dismiss popups and tooltips, cache backend status without
@@ -49,7 +50,27 @@ A second launch with the same configuration directory restores the first GUI.
 ## Controls and layout
 
 Use opaque charcoal surfaces, restrained blue accents, bundled Inter and
-the shared app icon. Keep opening and hover animations brief.
+the shared app icon. Keep opening and hover animations brief. Use the shared
+51 px collapsed card height and 8 px gaps. Use the pointing hand on clickable
+controls, the text cursor for editable fields and the standard arrow on
+information icons and other tooltip-only areas.
+
+Rules and Profiles share a pinned creation bar and a list of separate cards.
+New entries and copies append at the bottom. Drag the six-dot handle or
+focus it and press Up or Down. The lifted row follows the pointer in both
+directions. Only the vertical position determines the drop slot. Escape
+cancels a drag. Reordering saves immediately. Keep the active profile and
+any unrelated draft fields intact.
+Disabled rules stay at 50% on hover. Only the individual control under the
+pointer highlights. Inactive profiles dim to 60% and brighten on hover.
+The active profile keeps a muted blue background and its Active badge.
+Both lists use a vertical three-dot menu. Keyboard focus restores full
+contrast. Dropping an inactive profile dims it until the pointer leaves
+and re-enters. The arrow keys still follow the moved row. Add bars share the enabled card colors and change only their fill on
+hover. The info icons belong beside the page titles.
+
+The Rules and Profiles grips use Slint's standard move cursor. Windows
+supplies the four-arrow cursor and Proton handles its Linux mapping.
 
 - Dropdowns fit inside the window. Show up to eight rows or seven plus search.
   Shrink to results without flipping direction while open. Keep the checked
@@ -71,13 +92,16 @@ last profile per game. Place creation above the list.
 
 The Flasks page uses independent Life and Mana cards for both games. Edit
 the fixed threshold from the header or expand the card for random thresholds,
-reaction delay and repeat interval. Enabling an option reveals its values
-between the label and switch on the same row. Critical Life has a single
-threshold with a short explanation below it. Recovery switches match the
+reaction delay and repeat interval. Each advanced option dims when off.
+Its switch stays usable while the parent flask is enabled. Turning an option
+on reveals its values between the label and switch. Critical Life has one
+threshold. Its info icon stays beside the label even when the option is
+off and explains the early use and reset. Recovery switches match the
 Rules page styling and support Tab navigation and Space or Enter to toggle.
 Random Threshold replaces the fixed field with a range and can show the
-current sample for the active saved profile. Card folds are stored immediately
-in `settings.toml`. Use Save or Discard for recovery settings.
+current sample for the active saved profile. The header arrow brightens
+only while its card is expanded. Keyboard focus has a separate outline.
+Card folds are stored immediately in `settings.toml`. Use Save or Discard for recovery settings.
 
 Capture the current utility draft before switching to another flask.
 Hide Skills navigation for PoE2. PoE1 lists alphabetical presets detected
@@ -89,8 +113,12 @@ the toggle. Enabling expands options. Persist fold state immediately in
 
 ## Rule editor
 
-Rules sits above Profiles. The pencil opens a full-panel editor. Back keeps
-the draft. New names use an empty field with placeholder text. Keep group
+Rules sits above Profiles. Each switch controls a single rule. The header
+counts enabled rules in the current draft. Legacy profiles with the group
+disabled start with every switch off. The pencil opens the editor with all
+conditions collapsed. Select a condition to edit it. A new rule starts with
+its first condition expanded. Back keeps the draft. New names use an empty
+field with placeholder text. Keep group
 and condition errors below the header while scrolling. Highlight the field,
 avoid premature errors for new empty inputs and clear corrected errors.
 Save and Dry Run validate the draft. Report badges use equal widths.
@@ -110,6 +138,11 @@ stdout to the matching `app-ui/data/*-skill-names.tsv`.
 
 ## Sidebar
 
+A background worker checks the GitHub latest release endpoint at launch
+and every 8 hours. A newer stable version reveals a badge above the profile
+selector. It opens the fixed GitHub release page in the default browser.
+Network errors are silent.
+
 Game text indicates connection. The dot indicates armed state, including
 during temporary pauses. Keep pause reasons and shortcut information on
 the dot tooltip. Suppress routine save acknowledgements. See [read failures](../docs/DEBUGGING.md#failures-and-recovery).
@@ -121,7 +154,8 @@ telemetry and back off after failures.
 
 ## Window and tray
 
-System follows Windows/Proton DPI. Fixed UI Scale applies on restart.
+Hover over the info circle beside UI Scale for scaling options and the
+restart reminder. System follows Windows/Proton DPI. Changes apply on restart.
 `SLINT_SCALE_FACTOR` overrides both. Center the first window. Clamp restored
 placement to an available monitor. Persist normal physical geometry only.
 Preserve coordinates if positioning is unavailable.

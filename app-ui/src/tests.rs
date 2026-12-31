@@ -198,20 +198,21 @@ fn custom_rule_editor_round_trips_groups_and_discards_drafts() {
     };
     let button = |label| click(label, Some(AccessibleRole::Button));
     assert_eq!(ui.get_rule_rows().row_count(), 0);
-    button("Enable Custom Rules");
+    assert_eq!(ui.get_active_rule_count(), 0);
     assert!(
-        editor.borrow().edit.config.custom_rules.enabled,
-        "UI value: {}",
-        ui.get_rule_profile_enabled()
+        ElementHandle::find_by_accessible_label(&ui, "Enable Custom Rules")
+            .next()
+            .is_none()
     );
     let has_control = |label| {
         ElementHandle::find_by_accessible_label(&ui, label)
             .next()
             .is_some()
     };
-    button("New Rule");
+    button("Add Rule");
+    assert_eq!(ui.get_rule_panel().condition_index, 0);
     assert!(has_control("Back to Rules"));
-    assert!(!has_control("New Rule"));
+    assert!(!has_control("Add Rule"));
     assert_eq!(ui.get_rule_name().as_str(), "");
     assert_eq!(ui.get_rule_error_field().as_str(), "");
     let press = |text| ui.window().dispatch_event(WindowEvent::KeyPressed { text });
@@ -294,6 +295,7 @@ fn custom_rule_editor_round_trips_groups_and_discards_drafts() {
         "BloodRage"
     );
 
+    button("Edit Condition 1");
     button("Condition Mode");
     let percent = ElementHandle::find_by_accessible_label(&ui, "Percent")
         .find(|item| item.accessible_role() == Some(AccessibleRole::Button))
@@ -398,7 +400,7 @@ fn custom_rule_editor_round_trips_groups_and_discards_drafts() {
     button("offering_defensive");
     button("Back to Rules");
     assert_eq!(ui.get_rule_panel().rule_index, -1);
-    assert!(has_control("New Rule"));
+    assert!(has_control("Add Rule"));
     assert!(!has_control("Cast Skill"));
     assert!(ui.get_dirty_settings());
     click("Rare pack", None);
@@ -414,6 +416,12 @@ fn custom_rule_editor_round_trips_groups_and_discards_drafts() {
     assert!(ui.global::<StatusTooltipState>().get_visible());
     button("Edit Rare pack");
     assert!(!ui.global::<StatusTooltipState>().get_visible());
+    assert_eq!(ui.get_rule_panel().condition_index, -1);
+    assert!(!has_control("Done"));
+    button("Edit Condition 2");
+    assert_eq!(ui.get_rule_panel().condition_index, 1);
+    button("Done");
+    assert_eq!(ui.get_rule_panel().condition_index, -1);
     assert_eq!(ui.get_rule_name().as_str(), "Rare pack");
     assert_eq!(ui.get_rule_panel().key.as_str(), "Middle Click");
     assert_eq!(ui.get_rule_panel().groups.row_count(), 2);
@@ -479,6 +487,23 @@ fn custom_rule_editor_round_trips_groups_and_discards_drafts() {
     assert!(!ui.get_rule_rows().row_data(1).unwrap().enabled);
     assert!(!has_control("Actions for Rare pack"));
     button("Back to Rules");
+    let copy = ElementHandle::find_by_accessible_label(&ui, "Edit Rare pack Copy")
+        .next()
+        .unwrap();
+    ui.window().dispatch_event(WindowEvent::PointerMoved {
+        position: slint::LogicalPosition::new(5., 5.),
+    });
+    i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(200));
+    assert!((0.4..0.65).contains(&copy.computed_opacity()));
+    let p = copy.absolute_position();
+    ui.window().dispatch_event(WindowEvent::PointerMoved {
+        position: slint::LogicalPosition::new(p.x + 10., p.y + 10.),
+    });
+    i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(200));
+    assert!(
+        (0.4..0.65).contains(&copy.computed_opacity()),
+        "hovering Edit must leave the disabled rule dim"
+    );
     button("Actions for Rare pack Copy");
     button("Delete");
     assert_eq!(ui.get_rule_rows().row_count(), 1);
@@ -654,12 +679,47 @@ fn recovery_cards_fold_independently_and_save_advanced_drafts_for_both_games() {
         assert!(!ui.get_dirty_settings());
         click("Life options");
         assert!(control("Life Reaction Delay minimum").is_none());
+        let opacity = |label| control(label).unwrap().computed_opacity();
+        let off = opacity("Life Random Threshold");
+        assert!((0.5..0.6).contains(&off));
+        assert_eq!(opacity("Mana Repeat Interval"), off);
+        assert_eq!(opacity("Life Critical Life"), off);
+        click("Life Random Threshold");
+        assert_eq!(opacity("Life Random Threshold"), 1.);
+        assert_eq!(opacity("Life Reaction Delay"), off);
+        click("Life enabled");
+        assert_eq!(opacity("Life Random Threshold"), off);
+        assert_eq!(opacity("Life Reaction Delay"), off);
+        click("Life enabled");
+        assert_eq!(opacity("Life Random Threshold"), 1.);
+        click("Life Random Threshold");
+        assert_eq!(opacity("Life Random Threshold"), off);
         click("Life Random Threshold");
         assert!(control("Life Random Threshold minimum").is_some());
         assert!(control("Life threshold").is_none());
         click("Life Reaction Delay");
+        let critical_info = || control("About Critical Life").unwrap();
+        let icon = critical_info();
+        let p = icon.absolute_position();
+        ui.window().dispatch_event(WindowEvent::PointerMoved {
+            position: slint::LogicalPosition::new(p.x + 6., p.y + 6.),
+        });
+        refresh();
+        i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(230));
+        assert!(ui.global::<StatusTooltipState>().get_visible());
+        let tip = ElementHandle::find_by_element_id(&ui, "AppWindow::status-tooltip")
+            .next()
+            .unwrap();
+        assert!(
+            tip.size().width < 420. && tip.size().height > 50.,
+            "{:?}",
+            tip.size()
+        );
         click("Life Critical Life");
+        assert_eq!(critical_info().absolute_position(), p);
         click("Mana Repeat Interval");
+        assert_eq!(opacity("Mana Repeat Interval"), 1.);
+        assert_eq!(opacity("Life Critical Life"), 1.);
         assert!(ui.get_dirty_settings());
 
         // At minimum width the revealed fields stay on the switch's row.
@@ -690,7 +750,10 @@ fn recovery_cards_fold_independently_and_save_advanced_drafts_for_both_games() {
                 &[&format!("{name} minimum"), &format!("{name} maximum")],
             );
         }
-        assert_inline("Life Critical Life", &["Critical Life threshold"]);
+        assert_inline(
+            "Life Critical Life",
+            &["About Critical Life", "Critical Life threshold"],
+        );
 
         let mut life = ui.get_life_advanced();
         life.random_min = "61.5".into();
@@ -1735,11 +1798,11 @@ fn dropdown_clicks_switch_saved_profiles_and_keep_per_flask_drafts() {
     assert!(ui.get_backend_error().is_empty());
     assert_eq!(
         ui.get_backend_automation_detail(),
-        slint::StyledText::from_plain_text("Automation enabled\nPaused · PoE1 not focused")
+        slint::SharedString::from("Automation enabled\nPaused · PoE1 not focused")
     );
     assert_eq!(
         ui.get_backend_detail(),
-        slint::StyledText::from_plain_text("Connected to Path of Exile")
+        slint::SharedString::from("Connected to Path of Exile")
     );
     assert_eq!(ui.get_app_version().as_str(), poe2_auto_flask::VERSION);
     let dot_hint = ElementHandle::find_by_element_id(&ui, "AppWindow::automation-hint")
@@ -1777,7 +1840,7 @@ fn dropdown_clicks_switch_saved_profiles_and_keep_per_flask_drafts() {
     i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(200));
     assert_eq!(
         ui.global::<StatusTooltipState>().get_text(),
-        slint::StyledText::from_plain_text("Connected to Path of Exile")
+        slint::SharedString::from("Connected to Path of Exile")
     );
     ui.window().dispatch_event(WindowEvent::PointerMoved {
         position: slint::LogicalPosition::new(0.0, 0.0),
@@ -1793,7 +1856,7 @@ fn dropdown_clicks_switch_saved_profiles_and_keep_per_flask_drafts() {
     assert!(ui.get_backend_error().is_empty());
     assert_eq!(
         ui.get_backend_automation_detail(),
-        slint::StyledText::from_plain_text(
+        slint::SharedString::from(
             "Automation disabled\nPress F8 while the game is focused to enable."
         )
     );
@@ -2186,7 +2249,7 @@ fn window_migration_keeps_legacy_file_when_settings_changed_externally() {
 #[test]
 fn ui_scale_saves_without_applying_profile_drafts() {
     use i_slint_backend_testing::{AccessibleRole, ElementHandle};
-    use slint::platform::PointerEventButton;
+    use slint::platform::{PointerEventButton, WindowEvent};
 
     let _slint = init_slint_test();
     let root = env::temp_dir().join(format!("auto-flask-ui-scale-{}", std::process::id()));
@@ -2206,10 +2269,22 @@ fn ui_scale_saves_without_applying_profile_drafts() {
             .unwrap_or_else(|| panic!("Missing {name}"))
             .mock_single_click(PointerEventButton::Left);
     };
+    let info = ElementHandle::find_by_accessible_label(&ui, "About UI Scale")
+        .next()
+        .unwrap();
+    let pos = info.absolute_position();
+    ui.window().dispatch_event(WindowEvent::PointerMoved {
+        position: slint::LogicalPosition::new(pos.x + 8., pos.y + 10.),
+    });
+    i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(230));
+    let tooltip = ui.global::<StatusTooltipState>();
+    assert!(tooltip.get_visible());
+    assert!(tooltip.get_text().contains("Restart"));
     assert_eq!(ui.get_ui_scale_index(), 0);
     ui.set_hideout(true);
     ui.invoke_profile_draft_changed();
     click("UI Scale");
+    assert!(!tooltip.get_visible());
     click("150%");
     assert_eq!(ui.get_ui_scale_index(), 3);
     assert!(ui.get_dirty_settings());
@@ -2445,4 +2520,217 @@ fn sidebar_reports_generic_read_failures_and_keeps_display_failures_separate() {
     );
     ui.hide().unwrap();
     fs::remove_dir_all(path).unwrap();
+}
+
+#[test]
+fn list_handles_animate_cancel_and_commit_without_switching_profiles() {
+    use i_slint_backend_testing::{mock_elapsed_time, ElementHandle};
+    use slint::platform::{Key, PointerEventButton, WindowEvent};
+    use slint::{LogicalPosition, Model};
+
+    let _slint = init_slint_test();
+    let path = env::temp_dir().join(format!("flask-list-drag-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&path);
+    let legacy = path.join("missing.toml");
+    let mut state = Editor::open(path.clone(), &legacy).unwrap();
+    for name in ["Mapping", "Bossing", "Campaign"] {
+        state.store.create_profile(Game::Poe1, name, None).unwrap();
+    }
+    state.reload_selected().unwrap();
+    let active = state.edit.info.id.clone();
+    let ui = AppWindow::new().unwrap();
+    let window = ui.window();
+    window.set_size(PhysicalSize::new(710, 470));
+    state.update_ui(&ui);
+    let editor = Rc::new(RefCell::new(state));
+    bind_profile_editor(&ui, &editor);
+    ui.set_page(2);
+    ui.show().unwrap();
+    let find = |name: &str| {
+        ElementHandle::find_by_accessible_label(&ui, name)
+            .next()
+            .unwrap_or_else(|| panic!("Missing {name}"))
+    };
+    let point = |name| {
+        let item = find(name);
+        let p = item.absolute_position();
+        LogicalPosition::new(p.x + item.size().width / 2., p.y + item.size().height / 2.)
+    };
+    let button = PointerEventButton::Left;
+    let start = |position| {
+        window.dispatch_event(WindowEvent::PointerMoved { position });
+        window.dispatch_event(WindowEvent::PointerPressed { position, button });
+    };
+    let key = |key: Key| {
+        window.dispatch_event(WindowEvent::KeyPressed { text: key.into() });
+        window.dispatch_event(WindowEvent::KeyReleased { text: key.into() });
+        mock_elapsed_time(Duration::from_millis(30));
+    };
+    let names = || {
+        ui.get_profile_names()
+            .iter()
+            .map(|s| s.to_string())
+            .collect::<Vec<_>>()
+    };
+    let original = names();
+    let first = point("Reorder Default PoE1");
+    let second = point("Reorder Mapping");
+    let last = point("Reorder Campaign");
+    start(first);
+    let preview = || find("Dragging Default PoE1").absolute_position();
+    let origin = preview();
+    let sideways = LogicalPosition::new(first.x + 64., first.y);
+    window.dispatch_event(WindowEvent::PointerMoved { position: sideways });
+    assert_eq!(preview(), LogicalPosition::new(origin.x + 64., origin.y));
+    assert_eq!(point("Reorder Mapping"), second);
+    window.dispatch_event(WindowEvent::PointerReleased {
+        position: sideways,
+        button,
+    });
+    assert_eq!(names(), original);
+
+    start(first);
+    let diagonal = LogicalPosition::new(first.x - 100., first.y - 42.);
+    window.dispatch_event(WindowEvent::PointerMoved { position: diagonal });
+    assert_eq!(
+        preview(),
+        LogicalPosition::new(origin.x - 100., origin.y - 42.)
+    );
+    window.dispatch_event(WindowEvent::PointerMoved { position: last });
+    mock_elapsed_time(Duration::from_millis(60));
+    let moving = point("Reorder Mapping");
+    assert!(moving.y > first.y && moving.y < second.y, "{moving:?}");
+    key(Key::Escape);
+    window.dispatch_event(WindowEvent::PointerReleased {
+        position: last,
+        button,
+    });
+    assert_eq!(names(), original);
+    ui.set_life_threshold("47".into());
+    mock_elapsed_time(Duration::from_millis(180));
+    start(first);
+    window.dispatch_event(WindowEvent::PointerMoved { position: last });
+    mock_elapsed_time(Duration::from_millis(180));
+    assert_eq!(names(), original);
+    window.dispatch_event(WindowEvent::PointerReleased {
+        position: last,
+        button,
+    });
+    mock_elapsed_time(Duration::from_millis(30));
+    assert_eq!(names(), ["Mapping", "Bossing", "Campaign", "Default PoE1"]);
+    assert_eq!(ui.get_profile_index(), 3);
+    assert_eq!(ui.get_profile_id(), active.as_str());
+    key(Key::UpArrow);
+    key(Key::UpArrow);
+    assert_eq!(names(), ["Mapping", "Default PoE1", "Bossing", "Campaign"]);
+
+    let opacity = || find("Load Mapping").computed_opacity();
+    let hover = |position| {
+        window.dispatch_event(WindowEvent::PointerMoved { position });
+        mock_elapsed_time(Duration::from_millis(200));
+    };
+    let outside = LogicalPosition::new(5., 5.);
+    let mapping = point("Reorder Mapping");
+    let destination = point("Reorder Campaign");
+    hover(outside);
+    let inactive = opacity();
+    assert!((0.55..0.65).contains(&inactive));
+    assert_eq!(find("Load Default PoE1").computed_opacity(), 1.);
+    hover(mapping);
+    assert_eq!(opacity(), 1.);
+    assert_eq!(find("Load Bossing").computed_opacity(), inactive);
+    start(mapping);
+    hover(destination);
+    window.dispatch_event(WindowEvent::PointerReleased {
+        position: destination,
+        button,
+    });
+    mock_elapsed_time(Duration::from_millis(200));
+    assert_eq!(names(), ["Default PoE1", "Bossing", "Campaign", "Mapping"]);
+    assert_eq!(opacity(), inactive, "still under cursor");
+    hover(outside);
+    assert_eq!(opacity(), inactive);
+    hover(point("Reorder Mapping"));
+    assert_eq!(opacity(), 1.);
+    key(Key::UpArrow);
+    assert_eq!(names(), ["Default PoE1", "Bossing", "Mapping", "Campaign"]);
+
+    // If released outside the card, the next visit is already a fresh hover.
+    start(point("Reorder Mapping"));
+    let beside = LogicalPosition::new(outside.x, point("Reorder Campaign").y);
+    hover(beside);
+    window.dispatch_event(WindowEvent::PointerReleased {
+        position: beside,
+        button,
+    });
+    mock_elapsed_time(Duration::from_millis(200));
+    assert_eq!(names(), ["Default PoE1", "Bossing", "Campaign", "Mapping"]);
+    assert_eq!(opacity(), inactive);
+    hover(point("Reorder Mapping"));
+    assert_eq!(opacity(), 1.);
+
+    assert_eq!(ui.get_profile_index(), 0);
+    assert_eq!(ui.get_profile_id(), active.as_str());
+    assert_eq!(ui.get_life_threshold(), "47");
+    assert!(ui.get_dirty_settings());
+    let loaded = Editor::open(path.clone(), &legacy).unwrap();
+    assert_eq!(loaded.edit.info.id, active);
+    assert_eq!(loaded.profiles[0].id, active);
+    assert_eq!(loaded.edit.config.health.threshold_percent, 60.);
+    ui.hide().unwrap();
+    fs::remove_dir_all(path).unwrap();
+}
+
+#[test]
+fn update_badge_and_list_help_respond_to_pointer_events() {
+    use i_slint_backend_testing::{mock_elapsed_time, ElementHandle};
+    use slint::platform::{PointerEventButton, WindowEvent};
+    let _slint = init_slint_test();
+    let ui = AppWindow::new().unwrap();
+    ui.window().set_size(PhysicalSize::new(710, 470));
+    ui.set_page(2);
+    ui.set_profile_names(ModelRc::from([SharedString::from("Default")]));
+    ui.show().unwrap();
+    let badge =
+        || ElementHandle::find_by_accessible_label(&ui, "Open release 1.10.0 on GitHub").next();
+    assert!(badge().is_none());
+    let clicked = Rc::new(std::cell::Cell::new(false));
+    let received = clicked.clone();
+    ui.on_open_release(move || received.set(true));
+    ui.set_update_version("1.10.0".into());
+    badge().unwrap().mock_single_click(PointerEventButton::Left);
+    assert!(clicked.get());
+    for label in [
+        "About profiles",
+        "Actions for Default",
+        "About custom rules",
+    ] {
+        if label == "About custom rules" {
+            ui.set_page(4);
+        }
+        let item = ElementHandle::find_by_accessible_label(&ui, label)
+            .next()
+            .unwrap();
+        let p = item.absolute_position();
+        ui.window().dispatch_event(WindowEvent::PointerMoved {
+            position: slint::LogicalPosition::new(p.x + 5., p.y + 5.),
+        });
+        mock_elapsed_time(Duration::from_millis(230));
+        assert!(ui.global::<StatusTooltipState>().get_visible(), "{label}");
+        if label.starts_with("About ") {
+            let tip = ElementHandle::find_by_element_id(&ui, "AppWindow::status-tooltip")
+                .next()
+                .unwrap();
+            assert!(
+                tip.size().width < 420. && tip.size().height > 40.,
+                "{label} {:?}",
+                tip.size()
+            );
+        }
+        ui.window().dispatch_event(WindowEvent::PointerMoved {
+            position: slint::LogicalPosition::new(5., 5.),
+        });
+        mock_elapsed_time(Duration::from_millis(30));
+        assert!(!ui.global::<StatusTooltipState>().get_visible());
+    }
 }

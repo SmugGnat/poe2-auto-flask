@@ -3,7 +3,7 @@ import "./fonts/Inter.ttf";
 
 export global StatusTooltipState {
     in-out property <bool> visible: false;
-    in-out property <styled-text> text;
+    in-out property <string> text;
     in-out property <length> anchor-x;
     in-out property <length> anchor-y;
 }
@@ -11,7 +11,7 @@ export global PresentationState {
     in-out property <bool> active: true;
 }
 component StatusHint inherits TouchArea {
-    in property <styled-text> detail;
+    in property <string> detail;
     in property <bool> show-hint: true;
     public function dismiss() {
         delay.stop();
@@ -46,12 +46,140 @@ component StatusHint inherits TouchArea {
     }
 }
 
+component InfoHint inherits StatusHint {
+    width: 17px;
+    height: 20px;
+    accessible-role: text;
+    Image {
+        width: 15px;
+        height: 15px;
+        source: @image-url("icons/info.svg");
+        colorize: root.has-hover ? #e1e2e6 : #999ba3;
+    }
+}
+
 // Auto Flask — Linear-inspired charcoal surfaces and restrained hierarchy.
 // The window remains opaque for reliable minimize/restore under Proton/KWin.
+global Cards {
+    out property <color> surface: #242426;
+    out property <color> border: #2b2c30;
+    out property <length> gap: 8px;
+    out property <length> inset: 7px;
+    out property <length> row-height: 37px;
+    out property <length> height: self.row-height + 2 * self.inset;
+}
+
+component AddBar inherits Rectangle {
+    in property <string> label;
+    callback clicked();
+    height: 34px;
+    border-radius: 9px;
+    border-width: 1px;
+    border-color: Cards.border;
+    background: hit.pressed ? #303136 : hit.has-hover || focus.has-focus ? #34353a : Cards.surface;
+    animate background { duration: 110ms; }
+    HorizontalLayout {
+        alignment: center;
+        cross-axis-alignment: center;
+        spacing: 7px;
+        Image { source: @image-url("icons/add.svg"); width: 14px; height: 14px; colorize: #e3e4e8; }
+        Text { text: root.label; color: #e3e4e8; font-size: 13px; font-weight: 550; }
+    }
+    focus := FocusScope {
+        key-pressed(event) => {
+            if (event.text == " " || event.text == Key.Return) {
+                root.clicked();
+                return accept;
+            }
+            return reject;
+        }
+    }
+    hit := TouchArea {
+        mouse-cursor: pointer;
+        accessible-role: button;
+        accessible-label: root.label;
+        accessible-action-default => { root.clicked(); }
+        clicked => { root.clicked(); }
+    }
+}
+
+// The grip retains capture inside the scroll view. Paint the lifted row in
+// window coordinates so it can cross the sidebar and header without clipping.
+struct DragPreview { index: int, x: length, y: length, width: length }
+component ReorderList inherits Rectangle {
+    in property <int> count;
+    in property <bool> interactive;
+    in property <length> viewport-top;
+    in property <length> viewport-height;
+    in-out property <length> scroll-y;
+    in property <length> scroll-limit;
+    callback reorder(int, int);
+    out property <length> pitch: Cards.height + Cards.gap;
+    in-out property <int> focus-index: -1;
+    // Keep arrow-key navigation on the moved item without a keyboard highlight.
+    in-out property <int> pointer-focus: -1;
+    in-out property <int> dropped: -1;
+    in-out property <DragPreview> preview;
+    out property <int> source: root.preview.index;
+    out property <bool> dragging: root.source >= 0;
+    private property <length> grab-x;
+    private property <length> grab-y;
+    private property <length> pointer-y: root.preview.y + root.grab-y;
+    // Only the insertion slot is constrained to the list.
+    private property <int> destination: clamp(round((root.preview.y - root.absolute-position.y) / root.pitch),
+        0, max(0, root.count - 1));
+    height: max(0px, root.count * root.pitch - Cards.gap);
+    changed interactive => { if (!root.interactive) { root.cancel(); } }
+    changed count => { root.cancel(); }
+    public function begin(index: int, x: length, y: length) {
+        root.pointer-focus = index;
+        root.dropped = -1;
+        root.grab-x = x - root.absolute-position.x;
+        root.grab-y = y - root.absolute-position.y - index * root.pitch;
+        root.preview = { index: index, x: x - root.grab-x, y: y - root.grab-y, width: root.width };
+    }
+    public function track(x: length, y: length) {
+        if (!root.dragging) { return; }
+        root.preview.x = x - root.grab-x;
+        root.preview.y = y - root.grab-y;
+    }
+    public function cancel() { root.preview.index = -1; }
+    public function finish(x: length, y: length) {
+        root.track(x, y);
+        let from = root.source;
+        let to = root.destination;
+        root.cancel();
+        if (from < 0) { return; }
+        // Hover is still on the original grip until Slint releases pointer capture.
+        let row-top = root.absolute-position.y + to * root.pitch;
+        root.dropped = x >= root.absolute-position.x && x < root.absolute-position.x + root.width &&
+            y >= row-top && y < row-top + Cards.height &&
+            y >= root.viewport-top && y < root.viewport-top + root.viewport-height ? to : -1;
+        root.pointer-focus = to;
+        if (from != to) {
+            root.reorder(from, to);
+            root.focus-index = to;
+        }
+    }
+    public pure function shift(index: int) -> length {
+        if (!root.dragging) { return 0px; }
+        if (index > root.source && index <= root.destination) { return -root.pitch; }
+        if (index < root.source && index >= root.destination) { return root.pitch; }
+        return 0px;
+    }
+    private property <length> edge-step: root.pointer-y < root.viewport-top + 24px ? 6px :
+        root.pointer-y > root.viewport-top + root.viewport-height - 24px ? -6px : 0px;
+    Timer {
+        running: root.dragging && root.edge-step != 0px;
+        interval: 16ms;
+        triggered => { root.scroll-y = clamp(root.scroll-y + root.edge-step, -root.scroll-limit, 0px); }
+    }
+}
+
 component SectionHeading inherits Rectangle {
     in property <string> text;
     in property <bool> separated: false;
-    private property <length> top-inset: root.separated ? 21px : 0px;
+    private property <length> top-inset: root.separated ? 14px : 0px;
     height: 23px + root.top-inset;
     background: transparent;
     Text {
@@ -76,15 +204,15 @@ component Separator inherits Rectangle {
     }
 }
 component SectionCard inherits Rectangle {
-    in property <length> vertical-inset: 9px;
+    in property <length> vertical-inset: Cards.inset;
     horizontal-stretch: 1;
     vertical-stretch: 0;
-    background: #242426;
+    background: Cards.surface;
     drop-shadow-blur: 3px;
     drop-shadow-offset-y: 1px;
     drop-shadow-color: #00000044;
     border-width: 1px;
-    border-color: #2b2c30;
+    border-color: Cards.border;
     border-radius: 12px;
     VerticalBox {
         padding-left: 10px;
@@ -95,22 +223,48 @@ component SectionCard inherits Rectangle {
         @children
     }
 }
+// Dim the whole card together, keeping its controls available for interaction.
+component ListCard inherits TouchArea {
+    in property <bool> lifted;
+    in property <bool> selected;
+    in property <bool> rule;
+    in property <bool> editing;
+    in property <bool> just-dropped;
+    in-out property <bool> handle-focused;
+    in-out property <bool> toggle-focused;
+    private property <bool> active-profile: !root.rule && root.selected;
+    private property <bool> hovered-profile: !root.rule && root.has-hover && !root.just-dropped;
+    SectionCard {
+        background: root.lifted ? #393b41 : root.active-profile ? #242b31 :
+            root.hovered-profile ? #2d2e32 : Cards.surface;
+        border-color: root.lifted ? #60626a : root.active-profile ? #324552 : Cards.border;
+        opacity: root.selected || root.lifted || root.editing || root.hovered-profile ||
+            root.handle-focused || root.toggle-focused ? 1 : root.rule ? 0.50 : 0.60;
+        animate background, border-color, opacity { duration: 110ms; }
+        @children
+    }
+}
+
 // Linear-like switch: the thumb expands toward its next destination on hover.
 component SwitchControl inherits Rectangle {
     in-out property <bool> checked: false;
     in property <string> accessibility-name: "";
     in property <bool> keyboard-accessible: false;
     in property <bool> interactive: true;
+    in property <bool> dimmed: !root.interactive;
+    in property <bool> model-controlled: false;
+    out property <bool> keyboard-focused: switch-focus.has-focus && !root.pointer-focus;
+    private property <bool> pointer-focus;
     callback toggled();
     function toggle() {
-        root.checked = !root.checked;
+        if (!root.model-controlled) { root.checked = !root.checked; }
         root.toggled();
     }
     width: 35px;
     height: 20px;
     border-radius: 10px;
     background: root.checked ? #3699d9 : (switch-hit.has-hover ? #65666b : #48494d);
-    opacity: root.interactive ? 1 : 0.55;
+    opacity: root.dimmed ? 0.55 : 1;
     drop-shadow-blur: 2px;
     drop-shadow-offset-y: 1px;
     drop-shadow-color: #00000055;
@@ -127,7 +281,9 @@ component SwitchControl inherits Rectangle {
     switch-focus := FocusScope {
         enabled: root.interactive;
         focus-on-tab-navigation: root.keyboard-accessible;
+        changed has-focus => { if (!self.has-focus) { root.pointer-focus = false; } }
         key-pressed(event) => {
+            root.pointer-focus = false;
             if (root.keyboard-accessible && (event.text == " " || event.text == Key.Return)) {
                 root.toggle();
                 return accept;
@@ -136,11 +292,13 @@ component SwitchControl inherits Rectangle {
         }
     }
     switch-hit := TouchArea {
+        mouse-cursor: pointer;
         enabled: root.interactive;
         accessible-role: button;
         accessible-label: root.accessibility-name;
         accessible-action-default => { if (root.interactive) { root.toggle(); } }
         clicked => {
+            root.pointer-focus = true;
             switch-focus.focus();
             root.toggle();
         }
@@ -182,7 +340,11 @@ component FieldInput inherits Rectangle {
     drop-shadow-color: #00000055;
     animate border-color, background { duration: 110ms; }
     clip: true;
-    field-hit := TouchArea { clicked => { if (root.enabled) { input.focus(); } } }
+    field-hit := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: MouseCursor.text;
+        clicked => { input.focus(); }
+    }
     Rectangle {
         x: 9px;
         width: parent.width - (root.unit == "" ? 18px : 34px);
@@ -299,6 +461,7 @@ component KeybindField inherits Rectangle {
             return event.text == Key.Tab || event.text == Key.Backtab ? reject : accept;
         }
         key-hit := TouchArea {
+            mouse-cursor: pointer;
             accessible-role: button;
             accessible-label: root.accessibility-name;
             clicked => {
@@ -332,7 +495,7 @@ component KeybindField inherits Rectangle {
 component SkillKeyRow inherits Rectangle {
     in-out property <string> value;
     in property <string> skill-name;
-    height: 37px;
+    height: Cards.row-height;
     HorizontalLayout {
         spacing: 9px;
         cross-axis-alignment: center;
@@ -379,6 +542,7 @@ component ActionButton inherits Rectangle {
     }
     action-focus := FocusScope { focus-on-tab-navigation: false; }
     action-hit := TouchArea {
+        mouse-cursor: pointer;
         accessible-role: button;
         accessible-label: root.accessibility-name;
         clicked => {
@@ -570,6 +734,8 @@ component SelectField inherits Rectangle {
             }
         }
         select-hit := TouchArea {
+            enabled: select-focus.enabled;
+            mouse-cursor: pointer;
             accessible-role: button;
             accessible-label: root.accessibility-name;
             clicked => {
@@ -698,6 +864,7 @@ component SelectField inherits Rectangle {
                                 Tooltip { text: @markdown("\{root.entry-hint(index)}"); }
                             }
                             option-hit := TouchArea {
+                                mouse-cursor: pointer;
                                 accessible-role: button;
                                 accessible-label: root.entry-label(index);
                                 accessible-description: root.entry-hint(index);
@@ -760,7 +927,7 @@ component ToggleRow inherits Rectangle {
     in property <bool> collapsible: false;
     in-out property <bool> expanded: true;
     callback toggled();
-    height: 37px;
+    height: Cards.row-height;
     background: transparent;
     HorizontalLayout {
         spacing: 9px;
@@ -815,7 +982,7 @@ component NumberRow inherits Rectangle {
     in property <string> unit;
     in property <length> indent: 0px;
     in-out property <string> value;
-    height: 37px;
+    height: Cards.row-height;
     background: transparent;
     HorizontalLayout {
         padding-left: root.indent;
@@ -824,7 +991,7 @@ component NumberRow inherits Rectangle {
         Text {
             text: root.label; color: #ececf0; font-size: 13px;
             vertical-alignment: center;
-            if root.hint != "": StatusHint { detail: @markdown("\{root.hint}"); }
+            if root.hint != "": StatusHint { detail: root.hint; }
         }
         Rectangle { horizontal-stretch: 1; background: transparent; }
         FieldInput {
@@ -982,7 +1149,7 @@ component RadiusSlider inherits Rectangle {
 }
 component RadiusRow inherits Rectangle {
     in-out property <float> value;
-    height: 37px;
+    height: Cards.row-height;
     HorizontalLayout {
         padding-left: 12px;
         spacing: 9px;
@@ -1012,15 +1179,22 @@ component RecoveryOptionRow inherits HorizontalLayout {
     in property <string> unit;
     in property <bool> single-value: false;
     in-out property <bool> checked;
+    private property <bool> dimmed: !root.interactive || !root.checked;
     in-out property <string> minimum;
     in-out property <string> maximum;
-    height: 37px;
+    height: Cards.row-height;
     spacing: 9px;
     cross-axis-alignment: center;
     Text {
         text: root.label;
-        color: root.interactive ? #ececf0 : #878890;
+        color: root.dimmed ? #878890 : #ececf0;
         font-size: 13px;
+        vertical-alignment: center;
+    }
+    if root.single-value: InfoHint {
+        accessible-label: "About Critical Life";
+        opacity: root.dimmed && !self.has-hover ? 0.75 : 1;
+        detail: "At or below this Life percentage, the flask skips\nthe normal threshold and Reaction Delay.\nIt can skip the Repeat Interval once. This resets\nwhen Life rises above the critical threshold.";
     }
     Rectangle { horizontal-stretch: 1; }
     if root.checked && !root.single-value: FieldInput {
@@ -1051,6 +1225,7 @@ component RecoveryOptionRow inherits HorizontalLayout {
         checked <=> root.checked;
         keyboard-accessible: true;
         interactive: root.interactive;
+        dimmed: root.dimmed;
     }
 }
 component RecoveryCard inherits SectionCard {
@@ -1063,6 +1238,7 @@ component RecoveryCard inherits SectionCard {
     in-out property <bool> expanded;
     in-out property <RecoveryAdvanced> advanced;
     callback expansion-changed();
+    private property <bool> pointer-focus;
     private property <string> other-options:
         (root.advanced.delay-enabled ? "Delay" : "")
         + (root.advanced.repeat-enabled ? (root.advanced.delay-enabled ? " · Repeat" : "Repeat") : "")
@@ -1074,13 +1250,21 @@ component RecoveryCard inherits SectionCard {
     }
 
     HorizontalLayout {
-        height: 37px;
+        height: Cards.row-height;
         spacing: 9px;
         cross-axis-alignment: center;
         Rectangle {
             height: 31px;
             horizontal-stretch: 1;
             background: transparent;
+            if header-focus.has-focus && !root.pointer-focus: Rectangle {
+                x: -5px;
+                width: parent.width + 5px;
+                height: parent.height;
+                border-radius: 6px;
+                border-width: 1px;
+                border-color: #48afe6;
+            }
             HorizontalLayout {
                 spacing: 8px;
                 cross-axis-alignment: center;
@@ -1094,7 +1278,7 @@ component RecoveryCard inherits SectionCard {
                     width: 10px;
                     height: 10px;
                     commands: root.expanded ? "M 1 3 L 5 7 L 9 3" : "M 3 1 L 7 5 L 3 9";
-                    stroke: header-focus.has-focus ? #e1e1e5 : #9b9ca4;
+                    stroke: root.expanded ? #e1e1e5 : #9b9ca4;
                     stroke-width: 1.4px;
                     stroke-line-cap: round;
                     stroke-line-join: round;
@@ -1108,8 +1292,10 @@ component RecoveryCard inherits SectionCard {
             }
             header-focus := FocusScope {
                 focus-on-tab-navigation: true;
+                changed has-focus => { if (!self.has-focus) { root.pointer-focus = false; } }
                 key-pressed(event) => {
                     if (event.text == " " || event.text == Key.Return) {
+                        root.pointer-focus = false;
                         root.toggle-expanded();
                         return accept;
                     }
@@ -1123,6 +1309,7 @@ component RecoveryCard inherits SectionCard {
                 accessible-expanded: root.expanded;
                 accessible-action-default => { root.toggle-expanded(); }
                 clicked => {
+                    root.pointer-focus = true;
                     header-focus.focus();
                     root.toggle-expanded();
                 }
@@ -1198,20 +1385,13 @@ component RecoveryCard inherits SectionCard {
             unit: "%";
             interactive: root.checked;
         }
-        if root.has-critical && root.advanced.critical-enabled: Text {
-            text: "Skips the delay and allows one early use until Life recovers.";
-            color: #adaeb5;
-            font-size: 12px;
-            height: 21px;
-            vertical-alignment: center;
-        }
     }
 }
 component ChoiceRow inherits Rectangle {
     in property <string> label;
     in-out property <int> index;
     in property <length> viewport-height: 552px;
-    height: 37px;
+    height: Cards.row-height;
     background: transparent;
     HorizontalLayout {
         padding-left: 12px;
@@ -1261,13 +1441,13 @@ component SideLink inherits Rectangle {
     }
     nav-focus := FocusScope { focus-on-tab-navigation: false; }
     nav-hit := TouchArea {
+        enabled: root.available;
+        mouse-cursor: pointer;
         accessible-role: button;
         accessible-label: root.label;
         clicked => {
-            if (root.available) {
-                nav-focus.focus();
-                root.pressed();
-            }
+            nav-focus.focus();
+            root.pressed();
         }
     }
 }
@@ -1289,14 +1469,14 @@ component ChromeAction inherits Rectangle {
         stroke-line-cap: round;
     }
     close-hit := TouchArea {
+        mouse-cursor: pointer;
         accessible-role: button;
         accessible-label: root.accessibility-name;
         clicked => { root.pressed(); }
     }
 }
-// Compact contextual actions, shared by the profile menu and new-profile row.
+// Compact edit and overflow actions for list rows.
 component TinyAction inherits Rectangle {
-    in property <bool> add: false;
     in property <bool> edit: false;
     in property <string> tooltip;
     in property <string> accessibility-name;
@@ -1305,39 +1485,24 @@ component TinyAction inherits Rectangle {
     height: 29px;
     border-radius: 7px;
     background: hit.has-hover ? #37383c : transparent;
-    if root.add: Path {
-        x: 9px; y: 9px; width: 11px; height: 11px;
-        commands: "M 5.5 0 L 5.5 11 M 0 5.5 L 11 5.5";
-        stroke: #c6c6ce; stroke-width: 1.5px;
-        stroke-line-cap: round;
-    }
     if root.edit: Image {
         width: 18px;
         height: 18px;
         source: @image-url("icons/rename.svg");
         colorize: hit.has-hover ? #ececf0 : #b4b4bd;
     }
-    if !root.add && !root.edit: Rectangle {
-        background: transparent;
-        Rectangle {
-            x: 7px; y: 13px;
+    if !root.edit: Rectangle {
+        for dot in 3: Rectangle {
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2 + (dot - 1) * 6px;
             width: 3px; height: 3px; border-radius: 2px;
-            background: #b4b4bd;
-        }
-        Rectangle {
-            x: 13px; y: 13px;
-            width: 3px; height: 3px; border-radius: 2px;
-            background: #b4b4bd;
-        }
-        Rectangle {
-            x: 19px; y: 13px;
-            width: 3px; height: 3px; border-radius: 2px;
-            background: #b4b4bd;
+            background: hit.has-hover ? #ececf0 : #b4b4bd;
         }
     }
     focus := FocusScope { focus-on-tab-navigation: false; }
     hit := StatusHint {
-        detail: @markdown("\{root.tooltip}");
+        mouse-cursor: pointer;
+        detail: root.tooltip;
         show-hint: root.tooltip != "";
         accessible-role: button;
         accessible-label: root.accessibility-name;
@@ -1379,6 +1544,7 @@ component MenuOption inherits Rectangle {
     }
     option-focus := FocusScope { focus-on-tab-navigation: false; }
     option-hit := TouchArea {
+        mouse-cursor: pointer;
         accessible-role: button;
         accessible-label: root.label;
         clicked => {
@@ -1543,6 +1709,157 @@ export struct RulePanel {
     key: string,
 }
 
+export component TrayMenu inherits Window {
+    title: "Auto Flask tray menu";
+    width: 180px;
+    height: 131px;
+    no-frame: true;
+    always-on-top: true;
+    background: #262627;
+    default-font-family: "Inter Variable";
+    default-font-weight: 400;
+    out property <float> corner-fraction: 16px / root.width;
+    private property <int> selection: -1;
+    callback prepare();
+    callback dismiss();
+    callback chosen(int);
+    prepare => {
+        root.selection = -1;
+        keys.focus();
+    }
+    forward-focus: keys;
+    keys := FocusScope {
+        capture-key-pressed(event) => {
+            if (event.text == Key.Escape) {
+                root.dismiss();
+                accept
+            } else if (event.text == Key.DownArrow) {
+                root.selection = mod(root.selection + 1, 3);
+                accept
+            } else if (event.text == Key.UpArrow) {
+                root.selection = root.selection < 0 ? 2 : mod(root.selection + 2, 3);
+                accept
+            } else if (event.text == Key.Return || event.text == Key.Space) {
+                root.chosen(max(0, root.selection));
+                accept
+            } else {
+                reject
+            }
+        }
+        Rectangle {
+            border-radius: 8px;
+            border-width: 1px;
+            border-color: #3d3e43;
+            VerticalLayout {
+                padding: 5px;
+                spacing: 4px;
+                for label[index] in ["Open", "Settings", "Quit"]: VerticalLayout {
+                    spacing: 4px;
+                    if index == 2: Separator {}
+                    MenuOption {
+                        label: label;
+                        icon: index == 0 ? @image-url("icons/open.svg") :
+                            index == 1 ? @image-url("icons/settings.svg") : @image-url("icons/quit.svg");
+                        keyboard-selected: index == root.selection;
+                        changed hovered => {
+                            if (self.hovered) { root.selection = -1; }
+                        }
+                        selected => { root.chosen(index); }
+                    }
+                }
+            }
+        }
+    }
+}
+
+export component AppTray inherits SystemTrayIcon {
+    icon: @image-url("icons/brand.svg");
+    tooltip: "Auto Flask";
+    title: "Auto Flask";
+    callback restore-window();
+    callback open-settings();
+    callback quit-app();
+    clicked => { restore-window(); }
+    Menu {
+        MenuItem { title: "Open"; activated => { restore-window(); } }
+        MenuItem { title: "Settings"; activated => { open-settings(); } }
+        MenuSeparator {}
+        MenuItem { title: "Quit"; activated => { quit-app(); } }
+    }
+}
+
+// Share the same layout between the interactive row and its drag preview.
+component ListRowContent inherits HorizontalLayout {
+    in property <bool> rule;
+    in property <bool> selected;
+    in property <bool> lifted;
+    in property <string> name;
+    in property <color> grip-color: #e0e1e5;
+    callback toggle-focus(bool);
+    callback toggle();
+    callback load();
+    callback edit();
+    callback actions(length, length, length);
+    height: Cards.row-height;
+    spacing: 9px;
+    cross-axis-alignment: center;
+    Rectangle {
+        width: 21px;
+        height: Cards.row-height;
+        Image {
+            width: 12px; height: 18px; source: @image-url("icons/grip.svg");
+            colorize: root.grip-color;
+        }
+        @children
+    }
+    if root.rule: SwitchControl {
+        checked: root.selected;
+        model-controlled: true;
+        changed keyboard-focused => { root.toggle-focus(self.keyboard-focused); }
+        accessibility-name: "Enable " + root.name;
+        keyboard-accessible: !root.lifted;
+        toggled => { root.toggle(); }
+    }
+    Rectangle {
+        horizontal-stretch: 1;
+        height: Cards.row-height;
+        Text {
+            width: 100%;
+            text: root.name;
+            color: #ececf0;
+            font-size: 13px;
+            font-weight: 600;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+        if !root.rule && !root.lifted: TouchArea {
+            accessible-role: button;
+            accessible-label: "Load " + root.name;
+            mouse-cursor: root.selected ? default : pointer;
+            clicked => { if (!root.selected) { root.load(); } }
+        }
+    }
+    if root.selected: StatusBadge {
+        label: root.rule ? "Enabled" : "Active";
+        positive: root.rule;
+    }
+    if root.rule: TinyAction {
+        edit: true;
+        accessibility-name: "Edit " + root.name;
+        tooltip: "Edit Rule";
+        clicked => { root.edit(); }
+    }
+    menu-button := TinyAction {
+        accessibility-name: "Actions for " + root.name;
+        tooltip: "More Actions";
+        clicked => {
+            let anchor = menu-button.absolute-position;
+            root.actions(anchor.x + menu-button.width, anchor.y, anchor.y + menu-button.height);
+        }
+    }
+}
+
+// Keep the main window last so Slint preview opens it by default.
 export component AppWindow inherits Window {
     title: "Auto Flask";
     icon: @image-url("icons/brand.svg");
@@ -1576,12 +1893,25 @@ export component AppWindow inherits Window {
     in-out property <int> game-index: 0;
     in-out property <int> page: 0;
     callback rule-page-changed();
-    changed page => { root.rule-page-changed(); }
+    changed page => {
+        root.drag-preview.index = -1;
+        page-scroll.content-y = 0px;
+        StatusTooltipState.visible = false;
+        root.rule-page-changed();
+    }
     in property <RulePanel> rule-panel;
     in-out property <string> rule-channel-skill;
     in-out property <bool> rule-channelled;
     in property <[RuleRow]> rule-rows;
-    in-out property <bool> rule-profile-enabled;
+    in property <int> active-rule-count;
+    callback move-rule(int, int);
+    callback move-profile(int, int);
+    private property <DragPreview> drag-preview: { index: -1, x: 0px, y: 0px, width: 0px };
+    private property <bool> show-list: root.page == 2 || (root.page == 4 && !root.editing-rule);
+    function submit-profile() {
+        if (root.profile-create-duplicate) { root.duplicate-profile(); }
+        else { root.create-profile(); }
+    }
     in-out property <string> rule-name;
     in-out property <bool> rule-enabled;
     private property <bool> editing-rule:
@@ -1704,23 +2034,24 @@ export component AppWindow inherits Window {
     in-out property <string> error-line: "";
     in-out property <bool> hide-on-close: true;
     in property <string> app-version;
+    in property <string> update-version;
+    callback open-release();
     in property <bool> backend-connected: false;
     in property <bool> backend-failed: false;
     in property <bool> backend-enabled: false;
     in property <string> backend-game-name;
-    in property <styled-text> backend-detail: @markdown("Starting helper");
-    in property <styled-text> backend-automation-detail: @markdown("Automation disabled");
+    in property <string> backend-detail: "Starting helper";
+    in property <string> backend-automation-detail: "Automation disabled";
     in property <string> backend-error;
     in property <bool> backend-warning: false;
     in property <string> backend-warning-title;
     in property <string> backend-warning-reason;
-    in property <styled-text> backend-warning-detail;
+    in property <string> backend-warning-detail;
     in property <string> live-life: "—";
     in property <string> live-mana: "—";
     in property <string> live-shield: "—";
     in property <string> live-character-name;
     in property <string> live-area: "Waiting for game state";
-    in property <styled-text> live-area-detail;
     in property <bool> choose-game-open: false;
     callback refresh-backend();
     callback choose-running-game(int);
@@ -2039,16 +2370,19 @@ export component AppWindow inherits Window {
         }
         padding: 11px;
         spacing: 9px;
-        Rectangle {
+        sidebar := Rectangle {
+            private property <bool> compact: root.height < 540px && root.backend-connected &&
+                (root.backend-warning || root.backend-error != "" || root.update-version != "");
             width: 188px;
             border-radius: 9px;
             background: #111113;
             VerticalBox {
+                x: 0px; y: 0px;
                 padding-left: 9px;
                 padding-right: 9px;
                 padding-top: 7px;
-                padding-bottom: 13px;
-                spacing: 5px;
+                padding-bottom: sidebar.compact ? 5px : 13px;
+                spacing: sidebar.compact ? 2px : 5px;
 
                 Rectangle {
                     height: 41px;
@@ -2084,11 +2418,12 @@ export component AppWindow inherits Window {
                         Rectangle { horizontal-stretch: 1; background: transparent; }
                     }
                     brand-hit := TouchArea {
+                        mouse-cursor: pointer;
                         clicked => { app-menu.show(); }
                     }
                 }
 
-                Rectangle { height: 7px; background: transparent; }
+                Rectangle { height: sidebar.compact ? 2px : 7px; }
                 SideLink {
                     label: "Flasks";
                     icon: @image-url("icons/flasks.svg");
@@ -2117,6 +2452,46 @@ export component AppWindow inherits Window {
                     pressed => { root.page = 2; }
                 }
                 Rectangle { vertical-stretch: 1; background: transparent; }
+                if root.update-version != "": Rectangle {
+                    height: 28px;
+                    border-radius: 8px;
+                    border-width: 1px;
+                    border-color: #2c566f;
+                    background: update-hit.has-hover || update-focus.has-focus ? #24465b : #1c3444;
+                    animate background { duration: 110ms; }
+                    HorizontalLayout {
+                        padding-left: 7px; padding-right: 7px;
+                        alignment: center; cross-axis-alignment: center; spacing: 6px;
+                        Image {
+                            source: @image-url("icons/update.svg");
+                            colorize: #9ad6f3;
+                            width: 14px; height: 14px;
+                        }
+                        Text {
+                            text: "Update Available · v" + root.update-version;
+                            font-size: 11px; font-weight: 550; color: #9ad6f3;
+                            overflow: elide;
+                        }
+                    }
+                    update-focus := FocusScope {
+                        focus-on-tab-navigation: true;
+                        key-pressed(event) => {
+                            if (event.text == " " || event.text == Key.Return) {
+                                root.open-release();
+                                return accept;
+                            }
+                            return reject;
+                        }
+                    }
+                    update-hit := StatusHint {
+                        mouse-cursor: pointer;
+                        detail: "View the latest release on GitHub";
+                        accessible-role: button;
+                        accessible-label: "Open release " + root.update-version + " on GitHub";
+                        accessible-action-default => { root.open-release(); }
+                        clicked => { self.dismiss(); root.open-release(); }
+                    }
+                }
                 SelectField {
                     accessibility-name: "Profile selector";
                     entries: root.profile-names;
@@ -2154,8 +2529,8 @@ export component AppWindow inherits Window {
                     Rectangle { horizontal-stretch: 1; background: transparent; }
                 }
                 if root.backend-connected: VerticalLayout {
-                    spacing: 5px;
-                    padding-bottom: 10px;
+                    spacing: sidebar.compact ? 2px : 5px;
+                    padding-bottom: sidebar.compact ? 2px : 10px;
                     if root.live-character-name != "": Text {
                         text: root.live-character-name;
                         font-size: 12px;
@@ -2178,7 +2553,7 @@ export component AppWindow inherits Window {
                         text: root.live-area;
                         font-size: 11px; color: #96989f;
                         overflow: elide;
-                        StatusHint { detail: root.live-area-detail; }
+                        StatusHint { detail: root.live-area; }
                     }
                 }
                 if root.backend-warning: VerticalLayout {
@@ -2208,7 +2583,7 @@ export component AppWindow inherits Window {
                     overflow: elide;
                     StatusHint { detail: root.backend-detail; }
                 }
-                Rectangle { height: 8px; background: transparent; }
+                if !sidebar.compact: Rectangle { height: 8px; }
             }
         }
 
@@ -2251,7 +2626,7 @@ export component AppWindow inherits Window {
                                 background: transparent;
                                 HorizontalLayout {
                                     padding-left: 8px;
-                                    spacing: 12px;
+                                    spacing: root.show-list ? 7px : 12px;
                                     cross-axis-alignment: center;
                                     Text {
                                         height: 24px;
@@ -2263,6 +2638,12 @@ export component AppWindow inherits Window {
                                         font-size: 15px;
                                         font-weight: 650;
                                         vertical-alignment: center;
+                                    }
+                                    if root.show-list: InfoHint {
+                                        accessible-label: root.page == 4 ? "About custom rules" : "About profiles";
+                                        detail: root.page == 4 ?
+                                            "Rules trigger actions when conditions are met.\nEach check runs the first eligible rule in the list.\nDrag rules up or down to change their priority." :
+                                            "Keep separate settings and rules for each build.\nSelect a profile to load it for the current game.\nDuplicate a profile to try changes on a copy.";
                                     }
                                     if root.page == 3: Text {
                                         height: 24px;
@@ -2321,68 +2702,64 @@ export component AppWindow inherits Window {
                     ActionButton { label: "PoE2"; width: 58px; clicked => { root.choose-running-game(1); } }
                 }
 
-                if root.page == 2: HorizontalBox {
-                    height: 73px;
+                if root.show-list: VerticalLayout {
                     padding-left: 20px;
                     padding-right: 20px;
-                    padding-top: 15px;
-                    padding-bottom: 6px;
-                    SectionCard {
-                        vertical-inset: 4px;
-                        Rectangle {
-                            height: 43px;
-                            vertical-stretch: 0;
-                            background: transparent;
-                            HorizontalBox {
-                                spacing: 8px;
-                                cross-axis-alignment: center;
-                                padding-left: 8px;
-                                padding-right: 7px;
-                                if !root.profile-create-open: HorizontalLayout {
-                                    spacing: 8px;
-                                    Text {
-                                        text: "New Profile";
-                                        color: #a9aab2;
-                                        font-size: 13px;
-                                        vertical-alignment: center;
-                                    }
-                                    Rectangle { horizontal-stretch: 1; background: transparent; }
-                                    TinyAction {
-                                        add: true;
-                                        accessibility-name: "New Profile";
-                                        clicked => {
-                                            root.profile-rename-open = false;
-                                            root.profile-delete-open = false;
-                                            root.profile-reset-open = false;
-                                            root.profile-create-duplicate = false;
-                                            root.profile-create-open = true;
-                                            root.new-profile-name = "";
-                                        }
-                                    }
+                    padding-top: 18px;
+                    spacing: Cards.gap;
+                    HorizontalLayout {
+                        height: 23px;
+                        padding-left: 10px;
+                        spacing: 8px;
+                        cross-axis-alignment: center;
+                        Text {
+                            text: root.page == 4 ? "Custom Rules" : "Saved Profiles";
+                            font-size: 15px; font-weight: 600; color: #f1f1f3;
+                        }
+                        if root.page == 4: StatusBadge {
+                            label: "\{root.active-rule-count}/\{root.rule-rows.length} Active";
+                            positive: true;
+                        }
+                        Rectangle { horizontal-stretch: 1; }
+                    }
+                    if root.page == 4 || !root.profile-create-open: AddBar {
+                        label: root.page == 4 ? "Add Rule" : "New Profile";
+                        clicked => {
+                            if (root.page == 4) {
+                                root.rule-command("new-rule");
+                            } else {
+                                root.profile-rename-open = false;
+                                root.profile-delete-open = false;
+                                root.profile-reset-open = false;
+                                root.profile-create-duplicate = false;
+                                root.new-profile-name = "";
+                                root.profile-create-open = true;
+                            }
+                        }
+                    }
+                    if root.page == 2 && root.profile-create-open: SectionCard {
+                        HorizontalLayout {
+                            height: Cards.row-height;
+                            spacing: 6px;
+                            cross-axis-alignment: center;
+                            FieldInput {
+                                text <=> root.new-profile-name;
+                                placeholder-text: "Profile name";
+                                accessibility-name: "New profile name";
+                                init => { self.begin-edit(); }
+                                submitted(_) => { root.submit-profile(); }
+                            }
+                            ActionButton {
+                                label: "Cancel"; width: 58px;
+                                clicked => {
+                                    root.profile-create-open = false;
+                                    root.profile-create-duplicate = false;
+                                    root.new-profile-name = "";
                                 }
-                                if root.profile-create-open: HorizontalLayout {
-                                    spacing: 6px;
-                                    cross-axis-alignment: center;
-                                    FieldInput { text <=> root.new-profile-name; height: 29px; placeholder-text: "Name"; }
-                                    ActionButton {
-                                        label: "Cancel"; width: 58px;
-                                        clicked => {
-                                            root.profile-create-open = false;
-                                            root.profile-create-duplicate = false;
-                                            root.new-profile-name = "";
-                                        }
-                                    }
-                                    ActionButton {
-                                        label: "Create"; primary: true; width: 62px;
-                                        clicked => {
-                                            if root.profile-create-duplicate {
-                                                root.duplicate-profile();
-                                            } else {
-                                                root.create-profile();
-                                            }
-                                        }
-                                    }
-                                }
+                            }
+                            ActionButton {
+                                label: "Create"; primary: true; width: 62px;
+                                clicked => { root.submit-profile(); }
                             }
                         }
                     }
@@ -2397,96 +2774,176 @@ export component AppWindow inherits Window {
                         horizontal-scrollbar-policy: always-off;
                     VerticalBox {
                         width: parent.width;
-                        padding-left: 12px;
-                        padding-right: 12px;
-                        padding-top: 15px;
+                        padding-left: root.show-list ? 20px : 12px;
+                        padding-right: root.show-list ? 20px : 12px;
+                        padding-top: root.show-list ? Cards.gap : 15px;
                         padding-bottom: 16px;
                         spacing: 12px;
 
-if root.page == 4 && !root.editing-rule: VerticalBox {
-    horizontal-stretch: 1;
-    spacing: 9px;
-    SectionCard {
-        vertical-inset: 5px;
-        HorizontalLayout {
-            height: 35px;
-            spacing: 10px;
-            cross-axis-alignment: center;
-            SwitchControl {
-                checked <=> root.rule-profile-enabled;
-                accessibility-name: "Enable Custom Rules";
-                toggled => { root.rule-edit("master", ""); }
+if root.show-list: list := ReorderList {
+    preview <=> root.drag-preview;
+    count: root.page == 4 ? root.rule-rows.length : root.profile-names.length;
+    interactive: root.presentation-active && self.count > 1 && (root.page == 4 ||
+        !(root.profile-create-open || root.profile-rename-open || root.profile-reset-open || root.profile-delete-open));
+    viewport-top: page-scroll.absolute-position.y;
+    viewport-height: page-scroll.visible-height;
+    scroll-y <=> page-scroll.content-y;
+    scroll-limit: max(0px, page-scroll.content-height - page-scroll.visible-height);
+    reorder(from, to) => {
+        if (root.page == 4) { root.move-rule(from, to); }
+        else { root.move-profile(from, to); }
+    }
+    for slot in list.count: card := ListCard {
+        just-dropped: list.dropped == slot;
+        changed has-hover => {
+            if (!self.has-hover && self.just-dropped) { list.dropped = -1; }
+        }
+        rule: root.page == 4;
+        private property <string> name: self.rule ? root.rule-rows[slot].name : root.profile-names[slot];
+        selected: self.rule ? root.rule-rows[slot].enabled : root.profile-index == slot;
+        editing: !self.rule && slot == root.profile-action-index &&
+            (root.profile-delete-open || root.profile-rename-open || root.profile-reset-open);
+        private property <length> shift: list.shift(slot);
+        animate shift { duration: list.dragging ? 145ms : 0ms; easing: ease-out; }
+        x: 0px;
+        y: slot * list.pitch + self.shift;
+        width: parent.width;
+        height: Cards.height;
+        opacity: list.source == slot ? 0 : 1;
+        if !card.editing: ListRowContent {
+            rule: card.rule;
+            selected: card.selected;
+            name: card.name;
+            grip-color: (grip.has-hover && !card.just-dropped) || card.handle-focused ? #e0e1e5 :
+                list.interactive ? #9698a0 : #56575e;
+            toggle-focus(focused) => { card.toggle-focused = focused; }
+            toggle => { root.rule-target("toggle", slot); }
+            load => { root.change-profile(slot); }
+            edit => { root.rule-target("open", slot); }
+            actions(right, top, bottom) => {
+                let x = max(8px, min(root.width - 185px, right - 177px));
+                let below = bottom + 4px;
+                let h = card.rule ? 122px : root.profile-menu-height;
+                let y = below + h <= root.height - 8px ? below : max(8px, top - h - 4px);
+                if (card.rule) {
+                    root.rule-action-index = slot;
+                    root.rule-menu-x = x;
+                    root.rule-menu-y = y;
+                    rule-menu.show();
+                } else {
+                    root.profile-action-index = slot;
+                    root.profile-action-name = card.name;
+                    root.profile-menu-x = x;
+                    root.profile-menu-y = y;
+                    profile-menu.show();
+                }
             }
-            Text {
-                text: "Custom Rules";
-                font-size: 14px;
-                font-weight: 600;
-                color: #ececf0;
-                vertical-alignment: center;
+            grip-focus := FocusScope {
+                enabled: list.interactive;
+                private property <bool> keyboard-focus: self.has-focus && list.pointer-focus != slot;
+                changed keyboard-focus => { card.handle-focused = self.keyboard-focus; }
+                changed has-focus => {
+                    if (!self.has-focus && list.pointer-focus == slot) { list.pointer-focus = -1; }
+                }
+                private property <bool> request-focus: list.focus-index == slot;
+                changed request-focus => {
+                    if (self.request-focus) {
+                        self.focus();
+                        list.focus-index = -1;
+                    }
+                }
+                key-pressed(event) => {
+                    if (event.text == Key.Escape) { list.cancel(); return accept; }
+                    if (!list.dragging && (event.text == Key.UpArrow || event.text == Key.DownArrow)) {
+                        list.pointer-focus = -1;
+                        list.dropped = -1;
+                        let target = slot + (event.text == Key.UpArrow ? -1 : 1);
+                        if (target >= 0 && target < list.count) {
+                            list.reorder(slot, target);
+                            list.focus-index = target;
+                        }
+                        return accept;
+                    }
+                    return reject;
+                }
             }
-            Rectangle { horizontal-stretch: 1; }
-            TinyAction {
-                add: true;
-                accessibility-name: "New Rule";
-                tooltip: "New Rule";
-                clicked => { root.rule-command("new-rule"); }
+            grip := TouchArea {
+                enabled: list.interactive;
+                accessible-role: button;
+                accessible-label: "Reorder " + card.name;
+                mouse-cursor: move;
+                pointer-event(event) => {
+                    if (event.kind == PointerEventKind.cancel) { list.cancel(); }
+                    if (event.button != PointerEventButton.left) { return; }
+                    if (event.kind == PointerEventKind.down) {
+                        grip-focus.focus();
+                        list.begin(slot, self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y);
+                    } else if (event.kind == PointerEventKind.up) {
+                        list.finish(self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y);
+                    }
+                }
+                moved => { list.track(self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y); }
             }
         }
-    }
-    for row[index] in root.rule-rows: SectionCard {
-        vertical-inset: 5px;
-        HorizontalLayout {
-            height: 35px;
-            spacing: 10px;
+        if card.editing && root.profile-rename-open: HorizontalLayout {
+            height: Cards.row-height;
+            spacing: 6px;
             cross-axis-alignment: center;
-            SwitchControl {
-                checked: row.enabled;
-                accessibility-name: "Enable " + row.name;
-                toggled => { root.rule-target("toggle", index); }
-            }
-            Text {
-                horizontal-stretch: 1;
-                text: row.name;
-                color: #ececf0;
-                font-size: 14px;
-                font-weight: 600;
-                vertical-alignment: center;
-                overflow: elide;
-            }
-            if row.enabled: StatusBadge {
-                label: "Enabled";
-                positive: true;
-                muted: !root.rule-profile-enabled;
-            }
-            TinyAction {
-                edit: true;
-                accessibility-name: "Edit " + row.name;
-                tooltip: "Edit Rule";
-                clicked => { root.rule-target("open", index); }
-            }
-            menu-button := TinyAction {
-                accessibility-name: "Actions for " + row.name;
+            FieldInput { height: 29px; text <=> root.rename-to; placeholder-text: "Profile name"; }
+            ActionButton {
+                label: "Cancel"; width: 58px;
                 clicked => {
-                    root.rule-action-index = index;
-                    let anchor = menu-button.absolute-position;
-                    root.rule-menu-x = max(8px, min(root.width - 185px, anchor.x + menu-button.width - 177px));
-                    let below = anchor.y + menu-button.height + 4px;
-                    root.rule-menu-y = below + 122px <= root.height - 8px ? below : max(8px, anchor.y - 126px);
-                    rule-menu.show();
+                    root.profile-rename-open = false;
+                    root.rename-to = root.profile-display;
+                }
+            }
+            ActionButton {
+                label: "Save"; width: 55px; primary: true;
+                clicked => { root.rename-profile(); }
+            }
+        }
+        if card.editing && (root.profile-delete-open || root.profile-reset-open): HorizontalLayout {
+            height: Cards.row-height;
+            spacing: 6px;
+            cross-axis-alignment: center;
+            Text {
+                text: root.profile-reset-open ? "Restore defaults for " + card.name + "?" : "Delete " + card.name + "?";
+                font-size: 13px;
+                color: root.profile-reset-open ? #e3e4e8 : #f5aab0;
+                overflow: elide;
+                vertical-alignment: center;
+            }
+            Rectangle { horizontal-stretch: 1; background: transparent; }
+            ActionButton {
+                label: "Cancel"; width: 58px;
+                clicked => {
+                    root.profile-delete-open = false;
+                    root.profile-reset-open = false;
+                }
+            }
+            ActionButton {
+                label: root.profile-reset-open ? "Reset" : "Delete";
+                width: 60px;
+                danger: root.profile-delete-open;
+                primary: root.profile-reset-open;
+                clicked => {
+                    if (root.profile-reset-open) {
+                        root.reset-profile();
+                    } else {
+                        root.delete-profile();
+                    }
                 }
             }
         }
     }
-
 }
 
 if root.editing-rule: VerticalBox {
     horizontal-stretch: 1;
-    spacing: 7px;
+    spacing: Cards.gap;
     SectionCard {
-        vertical-inset: 6px;
         HorizontalLayout {
-            height: 37px;
+            height: Cards.row-height;
             spacing: 10px;
             cross-axis-alignment: center;
             Text {
@@ -2532,7 +2989,6 @@ if root.editing-rule: VerticalBox {
         ActionButton { width: 87px; label: "Add Group"; clicked => { root.rule-command("new-group"); } }
     }
     for group[group-index] in root.rule-panel.groups: SectionCard {
-        vertical-inset: 7px;
         VerticalLayout {
             spacing: 6px;
             HorizontalLayout {
@@ -3028,7 +3484,7 @@ if root.editing-rule: VerticalBox {
 if root.page == 0: VerticalBox {
     horizontal-stretch: 1;
     cross-axis-alignment: stretch;
-    spacing: 4px;
+    spacing: Cards.gap;
 
     SectionHeading { text: "Recovery"; }
     RecoveryCard {
@@ -3056,7 +3512,7 @@ if root.page == 0: VerticalBox {
     if root.game-index == 0: SectionHeading { text: "Utility"; separated: true; }
     if root.game-index == 0: SectionCard {
         HorizontalLayout {
-            height: 37px;
+            height: Cards.row-height;
             spacing: 9px;
             cross-axis-alignment: center;
             SelectField {
@@ -3133,7 +3589,7 @@ if root.page == 0: VerticalBox {
 
 if root.page == 1 && root.game-index == 0: VerticalBox {
     horizontal-stretch: 1;
-    spacing: 12px;
+    spacing: Cards.gap;
     HorizontalLayout {
         spacing: 12px;
         alignment: space-between;
@@ -3336,150 +3792,14 @@ if root.page == 1 && root.game-index == 0: VerticalBox {
 }
 
 
-if root.page == 2: VerticalBox {
-    horizontal-stretch: 1;
-    spacing: 10px;
-    SectionCard {
-        vertical-inset: 4px;
-        for item[index] in root.profile-names: VerticalLayout {
-            height: 51px;
-            vertical-stretch: 0;
-            spacing: 0px;
-            Rectangle {
-                height: 50px;
-                background: transparent;
-                Rectangle {
-                    y: (parent.height - self.height) / 2;
-                    width: parent.width;
-                    height: 44px;
-                    border-radius: 7px;
-                    background: index == root.profile-index ? #2c2c30 : transparent;
-                HorizontalLayout {
-                    padding-left: 8px;
-                    padding-right: 7px;
-                    cross-axis-alignment: center;
-                    spacing: 7px;
-                    if index == root.profile-action-index && root.profile-rename-open: HorizontalLayout {
-                        spacing: 6px;
-                        cross-axis-alignment: center;
-                        FieldInput { height: 29px; text <=> root.rename-to; placeholder-text: "Profile name"; }
-                        ActionButton {
-                            label: "Cancel"; width: 58px;
-                            clicked => {
-                                root.profile-rename-open = false;
-                                root.rename-to = root.profile-display;
-                            }
-                        }
-                        ActionButton {
-                            label: "Save"; width: 55px; primary: true;
-                            clicked => { root.rename-profile(); }
-                        }
-                    }
-                    if index == root.profile-action-index && (root.profile-delete-open || root.profile-reset-open): HorizontalLayout {
-                        spacing: 6px;
-                        cross-axis-alignment: center;
-                        Text {
-                            text: root.profile-reset-open ? "Restore defaults for " + item + "?" : "Delete " + item + "?";
-                            font-size: 13px;
-                            color: root.profile-reset-open ? #e3e4e8 : #f5aab0;
-                            overflow: elide;
-                            vertical-alignment: center;
-                        }
-                        Rectangle { horizontal-stretch: 1; background: transparent; }
-                        ActionButton {
-                            label: "Cancel"; width: 58px;
-                            clicked => {
-                                root.profile-delete-open = false;
-                                root.profile-reset-open = false;
-                            }
-                        }
-                        ActionButton {
-                            label: root.profile-reset-open ? "Reset" : "Delete";
-                            width: 60px;
-                            danger: root.profile-delete-open;
-                            primary: root.profile-reset-open;
-                            clicked => {
-                                if (root.profile-reset-open) {
-                                    root.reset-profile();
-                                } else {
-                                    root.delete-profile();
-                                }
-                            }
-                        }
-                    }
-                    if !(index == root.profile-action-index &&
-                        (root.profile-delete-open || root.profile-rename-open || root.profile-reset-open)): HorizontalLayout {
-                        spacing: 8px;
-                        cross-axis-alignment: center;
-                        Rectangle {
-                            background: transparent;
-                            horizontal-stretch: 1;
-                            cross-axis-self-alignment: stretch;
-                            Text {
-                                x: 2px; width: parent.width - 4px;
-                                text: item;
-                                font-size: 14px;
-                                font-weight: index == root.profile-index ? 600 : 400;
-                                color: index == root.profile-index ? #f0f1f4 : #e3e4e8;
-                                overflow: elide;
-                                vertical-alignment: center;
-                            }
-                            row-hit := TouchArea {
-                                accessible-role: button;
-                                accessible-label: "Load " + item;
-                                mouse-cursor: pointer;
-                                clicked => {
-                                    if (root.profile-index != index) { root.change-profile(index); }
-                                }
-                            }
-                        }
-                        if index == root.profile-index: Rectangle {
-                            width: 52px;
-                            height: 21px;
-                            border-radius: 11px;
-                            background: #1e3441;
-                            border-width: 1px;
-                            border-color: #2c566f;
-                            Text {
-                                text: "Active";
-                                color: #9ad6f3;
-                                font-size: 11px;
-                                horizontal-alignment: center;
-                                vertical-alignment: center;
-                            }
-                        }
-                        profile-action := TinyAction {
-                            accessibility-name: "Actions for " + item;
-                            clicked => {
-                                root.profile-action-index = index;
-                                root.profile-action-name = item;
-                                let anchor = profile-action.absolute-position;
-                                let below = anchor.y + profile-action.height + 4px;
-                                root.profile-menu-x = max(8px, min(root.width - 185px,
-                                    anchor.x + profile-action.width - 177px));
-                                root.profile-menu-y = below + root.profile-menu-height <= root.height - 8px
-                                    ? below : max(8px, anchor.y - root.profile-menu-height - 4px);
-                                profile-menu.show();
-                            }
-                        }
-                    }
-                }
-                }
-            }
-            if index + 1 < root.profile-names.length: Separator {}
-        }
-
-    }
-}
-
 if root.page == 3: VerticalBox {
     horizontal-stretch: 1;
     alignment: start;
-    spacing: 4px;
+    spacing: Cards.gap;
     SectionHeading { text: "Automation"; }
     SectionCard {
         HorizontalLayout {
-            height: 37px;
+            height: Cards.row-height;
             spacing: 9px;
             cross-axis-alignment: center;
             Text { text: "Enable / Disable Key"; color: #ececf0; font-size: 13px; }
@@ -3498,13 +3818,13 @@ if root.page == 3: VerticalBox {
     SectionHeading { text: "Window"; separated: true; }
     SectionCard {
         HorizontalLayout {
-            height: 43px;
+            height: Cards.row-height;
             spacing: 9px;
             cross-axis-alignment: center;
-            VerticalLayout {
-                spacing: 2px;
-                Text { text: "UI Scale"; color: #ececf0; font-size: 13px; }
-                Text { text: "Applies after restart"; color: #a0a2aa; font-size: 11px; }
+            Text { text: "UI Scale"; color: #ececf0; font-size: 13px; }
+            InfoHint {
+                accessible-label: "About UI Scale";
+                detail: "Choose System to match your display scale\nor select a fixed percentage.\nRestart Auto Flask to apply the change.";
             }
             Rectangle { horizontal-stretch: 1; }
             SelectField {
@@ -3571,6 +3891,27 @@ if root.page == 3: VerticalBox {
                     }
                 }
             }
+        }
+    }
+    if root.show-list && root.drag-preview.index >= 0: preview := ListCard {
+        private property <int> idx: max(0, root.drag-preview.index);
+        private property <string> name: self.rule ? root.rule-rows[self.idx].name : root.profile-names[self.idx];
+        x: root.drag-preview.x;
+        y: root.drag-preview.y;
+        width: root.drag-preview.width;
+        height: Cards.height;
+        lifted: true;
+        enabled: false;
+        opacity: 0.78;
+        accessible-role: text;
+        accessible-label: "Dragging " + self.name;
+        rule: root.page == 4;
+        selected: self.rule ? root.rule-rows[self.idx].enabled : root.profile-index == self.idx;
+        ListRowContent {
+            lifted: true;
+            name: preview.name;
+            rule: preview.rule;
+            selected: preview.selected;
         }
     }
     if root.dry-run-open: Rectangle {
@@ -3689,10 +4030,11 @@ if root.page == 3: VerticalBox {
     }
     status-tooltip := Rectangle {
         visible: StatusTooltipState.visible;
-        width: min(root.width - 16px, tooltip-layout.preferred-width);
+        width: min(380px, root.width - 16px, tooltip-layout.preferred-width);
         height: tooltip-layout.preferred-height;
         x: clamp(StatusTooltipState.anchor-x, 8px, root.width - self.width - 8px);
-        y: max(8px, StatusTooltipState.anchor-y - self.height - 10px);
+        y: StatusTooltipState.anchor-y >= self.height + 18px ?
+            StatusTooltipState.anchor-y - self.height - 10px : StatusTooltipState.anchor-y + 26px;
         background: Palette.alternate-background;
         border-color: Palette.border;
         border-width: 1px;
@@ -3702,89 +4044,13 @@ if root.page == 3: VerticalBox {
             padding-right: 9px;
             padding-top: 6px;
             padding-bottom: 6px;
-            StyledText {
+            // Plain text lets the control underneath receive the first
+            // pointer event when the mouse leaves the hint.
+            Text {
                 text: StatusTooltipState.text;
-                default-color: Palette.foreground;
+                color: Palette.foreground;
+                wrap: word-wrap;
             }
         }
-    }
-}
-
-export component TrayMenu inherits Window {
-    title: "Auto Flask tray menu";
-    width: 180px;
-    height: 131px;
-    no-frame: true;
-    always-on-top: true;
-    background: #262627;
-    default-font-family: "Inter Variable";
-    default-font-weight: 400;
-    out property <float> corner-fraction: 16px / root.width;
-    private property <int> selection: -1;
-    callback prepare();
-    callback dismiss();
-    callback chosen(int);
-    prepare => {
-        root.selection = -1;
-        keys.focus();
-    }
-    forward-focus: keys;
-    keys := FocusScope {
-        capture-key-pressed(event) => {
-            if (event.text == Key.Escape) {
-                root.dismiss();
-                accept
-            } else if (event.text == Key.DownArrow) {
-                root.selection = mod(root.selection + 1, 3);
-                accept
-            } else if (event.text == Key.UpArrow) {
-                root.selection = root.selection < 0 ? 2 : mod(root.selection + 2, 3);
-                accept
-            } else if (event.text == Key.Return || event.text == Key.Space) {
-                root.chosen(max(0, root.selection));
-                accept
-            } else {
-                reject
-            }
-        }
-        Rectangle {
-            border-radius: 8px;
-            border-width: 1px;
-            border-color: #3d3e43;
-            VerticalLayout {
-                padding: 5px;
-                spacing: 4px;
-                for label[index] in ["Open", "Settings", "Quit"]: VerticalLayout {
-                    spacing: 4px;
-                    if index == 2: Separator {}
-                    MenuOption {
-                        label: label;
-                        icon: index == 0 ? @image-url("icons/open.svg") :
-                            index == 1 ? @image-url("icons/settings.svg") : @image-url("icons/quit.svg");
-                        keyboard-selected: index == root.selection;
-                        changed hovered => {
-                            if (self.hovered) { root.selection = -1; }
-                        }
-                        selected => { root.chosen(index); }
-                    }
-                }
-            }
-        }
-    }
-}
-
-export component AppTray inherits SystemTrayIcon {
-    icon: @image-url("icons/brand.svg");
-    tooltip: "Auto Flask";
-    title: "Auto Flask";
-    callback restore-window();
-    callback open-settings();
-    callback quit-app();
-    clicked => { restore-window(); }
-    Menu {
-        MenuItem { title: "Open"; activated => { restore-window(); } }
-        MenuItem { title: "Settings"; activated => { open-settings(); } }
-        MenuSeparator {}
-        MenuItem { title: "Quit"; activated => { quit-app(); } }
     }
 }

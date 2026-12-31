@@ -214,6 +214,99 @@ fn independent_profiles_duplicate_save_switch_and_hot_reload() {
 }
 
 #[test]
+fn profile_order_persists_per_game_without_switching_the_active_profile() {
+    let temp = Temporary::new();
+    let legacy = temp.0.join("missing.toml");
+    let (mut editor, _) = ProfileStore::open(temp.root(), &legacy).unwrap();
+    let alpha = editor.create_profile(Game::Poe2, "Alpha", None).unwrap().id;
+    let copy = editor
+        .create_profile(Game::Poe2, "A Copy", Some(&alpha))
+        .unwrap()
+        .id;
+    let poe1 = editor.create_profile(Game::Poe1, "A", None).unwrap().id;
+    assert_eq!(
+        editor.list_profile_ids(Game::Poe2).unwrap(),
+        [POE2_DEFAULT, &alpha, &copy]
+    );
+
+    editor.activate_profile(Game::Poe2, &alpha).unwrap();
+    let (mut helper, _) = ProfileStore::open(temp.root(), &legacy).unwrap();
+    let original = helper.current().clone();
+    editor.move_profile(Game::Poe2, &alpha, &copy).unwrap();
+    editor
+        .move_profile(Game::Poe2, &copy, POE2_DEFAULT)
+        .unwrap();
+    editor.rename_profile(Game::Poe2, &copy, "Zulu").unwrap();
+    assert!(matches!(helper.check_for_reload(), ConfigReload::Unchanged));
+    assert_eq!(helper.active_profile_id(), &alpha);
+    assert_eq!(helper.current(), &original);
+
+    let (reopened, _) = ProfileStore::open(temp.root(), &legacy).unwrap();
+    assert_eq!(
+        reopened.list_profile_ids(Game::Poe2).unwrap(),
+        [&copy, POE2_DEFAULT, &alpha]
+    );
+    assert_eq!(
+        reopened.list_profile_ids(Game::Poe1).unwrap(),
+        [POE1_DEFAULT, &poe1]
+    );
+    assert_eq!(reopened.active_profile_id(), &alpha);
+}
+
+#[test]
+fn profile_order_handles_legacy_settings_and_external_files() {
+    let temp = Temporary::new();
+    let legacy = temp.0.join("missing.toml");
+    let (mut store, _) = ProfileStore::open(temp.root(), &legacy).unwrap();
+    let import = |id, name| {
+        let document = ProfileDocument::new(id, name, Game::Poe2, Config::default()).unwrap();
+        let path = profile_path(&temp.0, id).unwrap();
+        write_new(&path, &encode(&path, &document).unwrap()).unwrap();
+    };
+    import("poe2-extra", "Alpha");
+    assert_eq!(
+        store.list_profile_ids(Game::Poe2).unwrap(),
+        ["poe2-extra", POE2_DEFAULT]
+    );
+
+    let (mut stale, _) = ProfileStore::open(temp.root(), &legacy).unwrap();
+    store
+        .rename_profile(Game::Poe2, "poe2-extra", "Zulu")
+        .unwrap();
+    import("poe2-imported", "Earliest");
+    assert_eq!(
+        store.list_profile_ids(Game::Poe2).unwrap(),
+        ["poe2-extra", POE2_DEFAULT, "poe2-imported"]
+    );
+    assert!(stale
+        .move_profile(Game::Poe2, "poe2-extra", POE2_DEFAULT)
+        .is_err());
+    assert!(store
+        .move_profile(Game::Poe2, POE1_DEFAULT, POE2_DEFAULT)
+        .is_err());
+    assert!(store
+        .move_profile(Game::Poe2, POE2_DEFAULT, "missing")
+        .is_err());
+
+    store.delete_profile(Game::Poe2, "poe2-extra").unwrap();
+    assert_eq!(
+        store.list_profile_ids(Game::Poe2).unwrap(),
+        [POE2_DEFAULT, "poe2-imported"]
+    );
+    let recreated = store.create_profile(Game::Poe2, "Extra", None).unwrap();
+    assert_eq!(recreated.id, "poe2-extra");
+    assert_eq!(
+        store.list_profile_ids(Game::Poe2).unwrap(),
+        [POE2_DEFAULT, "poe2-imported", "poe2-extra"]
+    );
+    fs::remove_file(profile_path(&temp.0, "poe2-imported").unwrap()).unwrap();
+    assert_eq!(
+        store.list_profile_ids(Game::Poe2).unwrap(),
+        [POE2_DEFAULT, "poe2-extra"]
+    );
+}
+
+#[test]
 fn in_process_editor_notifies_engine_and_detects_stale_snapshot() {
     let temp = Temporary::new();
     let (mut store, _) = ProfileStore::open(temp.root(), &temp.0.join("missing")).unwrap();

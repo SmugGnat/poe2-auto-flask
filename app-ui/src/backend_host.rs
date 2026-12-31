@@ -220,7 +220,6 @@ impl BackendHost {
                         .unwrap_or("Waiting for game state")
                         .into(),
                 );
-                ui.set_live_area_detail(slint::StyledText::from_plain_text(&ui.get_live_area()));
                 if game_focused {
                     ui.invoke_game_window_focused();
                 }

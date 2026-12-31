@@ -35,6 +35,8 @@ mod rules_ui;
 #[cfg(windows)]
 mod skill_names;
 mod tray;
+#[cfg(any(windows, test))]
+mod updates;
 
 use config::{Config, FlaskConfig, PercentRange, TimeRange};
 use game::Game;
@@ -583,6 +585,35 @@ impl Editor {
         ui.set_mana_sampled_threshold(sample_text(mana, &self.saved_config.mana));
     }
 
+    fn update_profile_list(&self, ui: &AppWindow) {
+        ui.set_profile_names(profile_labels(&self.profiles));
+        ui.set_profile_index(
+            self.profiles
+                .iter()
+                .position(|p| p.id == self.edit.info.id)
+                .unwrap_or(0) as i32,
+        );
+        ui.set_profile_action_index(ui.get_profile_index());
+        ui.set_profile_create_source_index(ui.get_profile_index());
+        ui.set_profile_action_name(self.edit.info.name.as_str().into());
+    }
+
+    fn move_profile(&mut self, ui: &AppWindow, from: usize, to: usize) -> io::Result<()> {
+        let (Some(profile), Some(target)) = (self.profiles.get(from), self.profiles.get(to)) else {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "Profile no longer exists",
+            ));
+        };
+        self.store
+            .move_profile(self.game, &profile.id, &target.id)?;
+        self.profiles = self.store.list_profiles(self.game)?;
+        // Updating only the list keeps unsaved fields and the active ID intact.
+        self.update_profile_list(ui);
+        self.observed_disk.settings = disk_file_state(&self.store.root().join("settings.toml"));
+        Ok(())
+    }
+
     fn update_ui(&mut self, ui: &AppWindow) {
         ui.set_app_version(poe2_auto_flask::VERSION.into());
         ui.set_profile_rename_open(false);
@@ -595,16 +626,7 @@ impl Editor {
         if self.game == Game::Poe2 && ui.get_page() == 1 {
             ui.set_page(0);
         }
-        ui.set_profile_names(profile_labels(&self.profiles));
-        ui.set_profile_index(
-            self.profiles
-                .iter()
-                .position(|p| p.id == self.edit.info.id)
-                .unwrap_or(0) as i32,
-        );
-        ui.set_profile_action_index(ui.get_profile_index());
-        ui.set_profile_create_source_index(ui.get_profile_index());
-        ui.set_profile_action_name(self.edit.info.name.as_str().into());
+        self.update_profile_list(ui);
         ui.set_profile_id(self.edit.info.id.as_str().into());
         ui.set_profile_display(self.edit.info.name.as_str().into());
         ui.set_config_location(self.store.root().display().to_string().into());
@@ -1370,7 +1392,7 @@ fn status(ui: &AppWindow, value: impl AsRef<str>) {
 
 // Keep standard tooltips compact enough to fit beside the sidebar status.
 #[cfg(any(windows, test))]
-fn status_tooltip(text: &str) -> slint::StyledText {
+fn status_tooltip(text: &str) -> slint::SharedString {
     let mut lines = Vec::new();
     for paragraph in text.lines() {
         let mut line = String::new();
@@ -1394,7 +1416,7 @@ fn status_tooltip(text: &str) -> slint::StyledText {
         lines.truncate(3);
         lines.last_mut().unwrap().push('…');
     }
-    slint::StyledText::from_plain_text(&lines.join("\n"))
+    lines.join("\n").into()
 }
 
 fn status_error(ui: &AppWindow, value: impl AsRef<str>) {
@@ -1712,6 +1734,17 @@ fn bind_profile_editor(window: &AppWindow, editor: &Rc<RefCell<Editor>>) {
     {
         let state = editor.clone();
         let weak = window.as_weak();
+        window.on_move_profile(move |from, to| {
+            let Some(ui) = weak.upgrade() else { return };
+            let mut editor = state.borrow_mut();
+            if let Err(error) = editor.move_profile(&ui, from as usize, to as usize) {
+                status_error(&ui, format!("Could not reorder profiles: {error}"));
+            }
+        });
+    }
+    {
+        let state = editor.clone();
+        let weak = window.as_weak();
         window.on_change_profile(move |index| {
             if let Some(ui) = weak.upgrade() {
                 let result = state.borrow_mut().change_profile(&ui, index as usize);
@@ -1883,6 +1916,31 @@ fn start_editor_refresh(window: &AppWindow, editor: &Rc<RefCell<Editor>>) -> Rc<
     })
 }
 
+#[cfg(windows)]
+fn start_update_checks(window: &AppWindow) -> slint::Timer {
+    window.on_open_release(updates::open_release);
+    let weak = window.as_weak();
+    let check = move || {
+        let weak = weak.clone();
+        let _ = std::thread::Builder::new()
+            .name("release-check".into())
+            .spawn(move || {
+                if let Some(version) = updates::newer_version() {
+                    let _ =
+                        weak.upgrade_in_event_loop(move |ui| ui.set_update_version(version.into()));
+                }
+            });
+    };
+    check();
+    let timer = slint::Timer::default();
+    timer.start(
+        slint::TimerMode::Repeated,
+        Duration::from_secs(8 * 60 * 60),
+        check,
+    );
+    timer
+}
+
 fn run() -> Result<(), Box<dyn std::error::Error>> {
     let mut options = LaunchOptions::parse(env::args().skip(1))?;
     if options.game.is_none() {
@@ -2001,13 +2059,11 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                     } else {
                         None
                     };
-                    let new = editor
-                        .store
-                        .create_profile(editor.game, &name, from.as_deref())?;
+                    let game = editor.game;
+                    let new = editor.store.create_profile(game, &name, from.as_deref())?;
                     // Duplicating a different profile must not switch away
                     // from the currently loaded automation profile.
                     if !duplicate {
-                        let game = editor.game;
                         editor.store.activate_profile(game, &new.id)?;
                     }
                     editor.reload_selected()?;
@@ -2232,6 +2288,8 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         &editor,
         presentation.window_open.clone(),
     )?;
+    #[cfg(windows)]
+    let _update_checks = start_update_checks(&window);
     bind_window_events(&window, presentation.clone());
     window.set_startup_ready(false);
     // Windows creates hidden native windows as the event loop starts. Prepare
